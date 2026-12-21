@@ -1,4 +1,5 @@
 export { SandboxView } from './components/SandboxView';
+export { SandboxPortfolioPanel } from './components/SandboxPortfolioPanel';
 export { SandboxGuestInvite } from './components/SandboxGuestInvite';
 export { SandboxCreateForm } from './components/SandboxCreateForm';
 export { SandboxMarketPanel } from './components/SandboxMarketPanel';
@@ -31,6 +32,7 @@ export type {
   SellSandboxEtfInput,
   SandboxSectionId,
   SandboxPanelProps,
+  SandboxPortfolioPanelProps,
   SandboxGuestInviteProps,
   SandboxCreateFormProps,
   SandboxViewProps,
