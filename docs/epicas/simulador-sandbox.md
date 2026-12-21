@@ -29,8 +29,8 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 
 | # | Historia | Agente | Depende de | Estado | Rama | PR |
 |---|---|---|---|---|---|---|
-| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | en revisión | ai/sonet/hu-20-sonet-sbx-01-tipos-y-contratos | — |
-| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | pendiente | — | — |
+| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | fusionada | — | [#35](https://github.com/aolivari/eftsimulator/pull/35) |
+| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | en revisión | ai/flash/hu-21-flash-sbx-02-catalogo-cerrado- | [#36](https://github.com/aolivari/eftsimulator/pull/36) |
 | SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | pendiente | — | — |
 | SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
 | SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | pendiente | — | — |
@@ -47,7 +47,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-16 | Gráfica: tu cartera frente al plan automático | sonet | SBX-07, SBX-11, SBX-13 | pendiente | — | — |
 | SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
 | SBX-18 | El sandbox pasa a ser la portada | opus | SBX-13, SBX-14 | pendiente | — | — |
-| SBX-19 | Instantánea de series históricas para la campaña | argon | — | en revisión | ai/argon/hu-38-argon-sbx-19-instantanea-de-se | — |
+| SBX-19 | Instantánea de series históricas para la campaña | argon | — | fusionada | — | [#37](https://github.com/aolivari/eftsimulator/pull/37) |
 | SBX-20 | Niveles y puntuación de la campaña | sonet | SBX-08 | pendiente | — | — |
 | SBX-21 | API de la máquina del tiempo | opus | SBX-11, SBX-19, SBX-20 | pendiente | — | — |
 | SBX-22 | Mapa de niveles | sonet | SBX-21 | pendiente | — | — |
@@ -429,6 +429,12 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Rechazos**: `ApplyOperationResult` devuelve `{ ok: false, code, reason }` con `reason` en español.
 - **Cartera** (`SandboxPortfolio`): `mode` = `sandbox | campaign_history | campaign_live`, `brokerId` (string de `BROKER_CONFIGS`), `level`, `simulatedMonth`, `status` = `active | finished | archived`.
 
+### SBX-02 · Catálogo cerrado (`src/data/sandboxCatalog.ts`)
+- **Lista cerrada**: `SANDBOX_CATALOG` (`readonly SandboxCatalogEtf[]`, 29 instrumentos: 27 ETFs UCITS + 2 ETCs físicos de oro), `SANDBOX_CATALOG_BY_TICKER`, `getSandboxEtf(ticker)` e `isSandboxTicker(ticker)`.
+- **Campos**: `ticker`, `yahooSymbol` (símbolo exacto en bolsa europea en EUR: `.DE`, `.MI`, `.AS`, `.PA`), `isin`, `name`, `issuer`, `assetClass` (`AssetClass`), `ter` (porcentaje como número, p. ej. `0.14` = 0,14 %), `dividendPolicy` (`'acc' | 'dist'`) y `description`.
+- **Cobertura**: las 7 clases de activo, sin apalancados ni inversos, con 7 ETFs de distribución (`VWRL`, `VUSA`, `IUSA`, `EQQQ`, `VHYL`, `IEAC`, `EUNH`).
+- **Verificación**: `node scripts/sandbox/verificar-catalogo.mjs` comprueba integridad y precio en vivo en EUR en Yahoo Finance.
+
 ### SBX-19 · Instantánea de series históricas (`api/_campaign/series.json`)
 - Ubicación: `api/_campaign/series.json` (solo servidor; la carpeta `_campaign` impide que Vercel lo exponga como función y no entra en el bundle de Vite).
 - Estructura principal:
@@ -445,6 +451,12 @@ Completar cuando una historia fija una decisión que otra necesita.
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-02 · flash · en revisión
+- Hecho: catálogo cerrado en `src/data/sandboxCatalog.ts` con 29 instrumentos UCITS/ETC cotizados en EUR sin apalancados ni inversos, contrastados con las fichas de emisor y verificados en vivo contra Yahoo Finance mediante `scripts/sandbox/verificar-catalogo.mjs` (29/29 con precio válido en EUR).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-02". `yahooSymbol` fija el símbolo exacto en EUR para que `api/sandbox.ts` consulte un único símbolo sin ambigüedad de divisa. `WCBR` corresponde a *WisdomTree Cybersecurity UCITS ETF USD Acc* (`IE00BLPK3577`, `WCBR.MI`, TER `0.45`) y los TER de Vanguard (`VWCE`, `VWRL`, `VAGF`), `SXRV`, `XGLE`, `IEAC` y `EQQQ` reflejan los vigentes en las fichas de emisor.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/data/sandboxCatalog.ts`, `scripts/sandbox/verificar-catalogo.mjs`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-19 · argon · en revisión
 - Hecho: Creado `scripts/sandbox/generar-series.mjs` (lee `ASSET_CLASS_PROXIES` directamente de `api/history.ts`, descarga velas mensuales `1mo` desde `2006-01` hasta el último mes cerrado en Yahoo Finance, convierte USD a EUR con `EURUSD=X` de cada mes, conserva huecos como `null` sin rellenarlos, informa de huecos y escribe de forma atómica) y generada la instantánea `api/_campaign/series.json` (40,4 KB, 251 meses: `2006-01`..`2026-11`).
