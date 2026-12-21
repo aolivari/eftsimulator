@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
-import { Badge, Button, Card, Tabs, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Tabs, ViewTemplate } from '../../../shared/ui';
 import { formatCurrency } from '../../../shared/utils';
 import { useAuth } from '../../cuentas';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
