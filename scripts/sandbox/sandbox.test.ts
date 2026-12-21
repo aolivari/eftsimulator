@@ -40,6 +40,17 @@ const {
   valuePositions,
 } = ledger;
 
+const fees = await import('../../src/engine/sandbox/fees.ts');
+const {
+  calculateCustodyForQuarter,
+  calculateOrderFee,
+  calendarQuarter,
+  calendarQuarterOf,
+  limitCustodyToCash,
+  operatedInQuarter,
+  previousQuarter,
+} = fees;
+
 // ─── Utilidades de los tests ─────────────────────────────────────────────────
 
 let seq = 0;
@@ -440,6 +451,370 @@ describe('SBX-03 · Motor del libro: comprar, vender y saldo', () => {
       assert.deepEqual(v.missingPrices, ['SXR8']);
       assert.equal(v.positionsValue, 220 + 300);
       assert.equal(v.totalValue, 220 + 300 + s.cash);
+    });
+  });
+});
+
+// ─── SBX-04 · Comisiones del bróker ──────────────────────────────────────────
+
+describe('SBX-04 · Comisiones del bróker en compras, ventas y custodia', () => {
+  const T1 = calendarQuarter(2026, 1);
+  const at = (iso: string) => ({ executedAt: iso });
+
+  describe('Órdenes manuales', () => {
+    it('Trade Republic cobra 1 € por orden manual, en compra y en venta', () => {
+      assert.equal(calculateOrderFee('traderepublic', 'buy', 250), 1);
+      assert.equal(calculateOrderFee('traderepublic', 'sell', 12000), 1);
+    });
+
+    it('MyInvestor cobra el 0,12 % y la banca tradicional 12 €', () => {
+      assert.equal(calculateOrderFee('myinvestor', 'buy', 1000), 1.2);
+      assert.equal(calculateOrderFee('myinvestor', 'sell', 333.33), 0.4);
+      assert.equal(calculateOrderFee('traditional_bank', 'buy', 50), 12);
+      assert.equal(calculateOrderFee('traditional_bank', 'sell', 50000), 12);
+    });
+
+    it('ING cobra 3 € + 0,1 %; la compra promocionada es gratis pero la venta nunca', () => {
+      assert.equal(calculateOrderFee('ing_active', 'buy', 1000), 4);
+      assert.equal(calculateOrderFee('ing_active', 'buy', 1000, { isPromoEligible: true }), 0);
+      assert.equal(calculateOrderFee('ing_active', 'sell', 1000, { isPromoEligible: true }), 4);
+      assert.equal(calculateOrderFee('ing_inactive', 'buy', 2000), 5);
+    });
+
+    it('la comisión calculada cabe en quoteBuy', () => {
+      const s = derive([deposit(1000)]);
+      const fee = calculateOrderFee('myinvestor', 'buy', 500);
+      const q = quoteBuy(s, { ticker: 'VWCE', price: 100, fee, shares: 5 });
+      assert.ok(q.ok);
+      assert.equal(q.quote.fee, 0.6);
+    });
+
+    it('rechaza bróker desconocido e importes no válidos', () => {
+      assert.throws(() => calculateOrderFee('nadie', 'buy', 100), /desconocido/);
+      assert.throws(() => calculateOrderFee('myinvestor', 'buy', 0));
+      assert.throws(() => calculateOrderFee('myinvestor', 'buy', NaN));
+    });
+  });
+
+  describe('Trimestres naturales', () => {
+    it('calcula inicio, fin y trimestre anterior', () => {
+      const q = calendarQuarterOf('2026-05-17T12:00:00.000Z');
+      assert.equal(q.quarter, 2);
+      assert.equal(q.start, '2026-04-01T00:00:00.000Z');
+      assert.equal(q.end, '2026-07-01T00:00:00.000Z');
+      assert.deepEqual(previousQuarter(calendarQuarter(2026, 1)), calendarQuarter(2025, 4));
+      assert.equal(calendarQuarterOf('2026-12-31T23:59:59.000Z').quarter, 4);
+    });
+
+    it('límites: el inicio cuenta y el fin pertenece al trimestre siguiente', () => {
+      const ops = [{ ...buy('VWCE', 1, 10), ...at('2026-04-01T00:00:00.000Z') }];
+      assert.equal(operatedInQuarter(ops, T1), false);
+      assert.equal(operatedInQuarter(ops, calendarQuarter(2026, 2)), true);
+      const lastDay = [{ ...buy('VWCE', 1, 10), ...at('2026-03-31T23:59:59.999Z') }];
+      assert.equal(operatedInQuarter(lastDay, T1), true);
+    });
+  });
+
+  describe('Custodia', () => {
+    const base = { quarter: T1, portfolioValue: 10000, etfCount: 3 };
+
+    it('ING Plan Activo: 0 € si operó en el trimestre, 4,84 € por ETF si no', () => {
+      const operated = [{ ...buy('VWCE', 1, 10), ...at('2026-02-10T10:00:00.000Z') }];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: operated }), 0);
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: [] }), 14.52);
+    });
+
+    it('ING: ingresos, dividendos u operaciones de otro trimestre no cuentan como actividad', () => {
+      const ops: LedgerOperation[] = [
+        { ...deposit(500), ...at('2026-02-01T00:00:00.000Z') },
+        { ...dividend('VWCE', 10), ...at('2026-02-02T00:00:00.000Z') },
+        { ...buy('VWCE', 1, 10), ...at('2025-12-31T23:59:59.000Z') },
+      ];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: ops }), 14.52);
+    });
+
+    it('ING: una venta también cuenta como actividad', () => {
+      const ops = [{ ...sell('VWCE', 1, 10), ...at('2026-03-31T10:00:00.000Z') }];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: ops }), 0);
+    });
+
+    it('ING Escenario Inactivo siempre paga aunque haya operado', () => {
+      const ops = [{ ...buy('VWCE', 1, 10), ...at('2026-02-10T10:00:00.000Z') }];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_inactive', operations: ops }), 14.52);
+    });
+
+    it('ING sin ETF no paga custodia por ETF', () => {
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: [], etfCount: 0 }), 0);
+    });
+
+    it('MyInvestor y Trade Republic sin custodia; banca tradicional 0,20 % anual con mínimo de 5 €', () => {
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'myinvestor', operations: [] }), 0);
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'traderepublic', operations: [] }), 0);
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'traditional_bank', operations: [] }), 5);
+      assert.equal(
+        calculateCustodyForQuarter({ ...base, brokerId: 'traditional_bank', operations: [], portfolioValue: 50000 }),
+        25,
+      );
+    });
+
+    it('limitCustodyToCash no deja el efectivo en negativo y aplaza el resto', () => {
+      assert.deepEqual(limitCustodyToCash(14.52, 100), { charge: 14.52, deferred: 0 });
+      assert.deepEqual(limitCustodyToCash(14.52, 10), { charge: 10, deferred: 4.52 });
+      assert.deepEqual(limitCustodyToCash(5, 0), { charge: 0, deferred: 5 });
+      assert.deepEqual(limitCustodyToCash(5, -3), { charge: 0, deferred: 5 });
+    });
+
+    it('la custodia cobrada es una operación válida del libro', () => {
+      const ops = [deposit(100)];
+      const s = derive(ops);
+      const { charge } = limitCustodyToCash(
+        calculateCustodyForQuarter({ ...base, brokerId: 'traditional_bank', operations: ops }),
+        s.cash,
+      );
+      const id = nextId();
+      const custody: LedgerOperation = {
+        id, portfolioId: 'p1', executedAt: T1.end, idempotencyKey: id, type: 'custody', amount: charge,
+      };
+      assert.ok(deriveLedgerState([...ops, custody]).ok);
+    });
+  });
+});
+
+// ─── SBX-05 · Impuestos estimados ────────────────────────────────────────────
+
+const taxes = await import('../../src/engine/sandbox/taxes.ts');
+const { estimateTaxes, netValueAfterTaxes, savingsTax, taxYear, SAVINGS_TAX_BRACKETS } = taxes;
+
+describe('SBX-05 · Impuestos estimados sobre plusvalías (FIFO)', () => {
+  const D1 = '2026-01-10T10:00:00.000Z';
+  const D2 = '2026-03-10T10:00:00.000Z';
+  const D3 = '2026-06-10T10:00:00.000Z';
+  const D4 = '2026-09-10T10:00:00.000Z';
+  const NEXT_YEAR = '2027-02-10T10:00:00.000Z';
+  const at = <T extends LedgerOperation>(op: T, executedAt: string): T => ({ ...op, executedAt });
+
+  function custody(amount: number, executedAt: string): LedgerOperation {
+    const id = nextId();
+    return { id, portfolioId: 'p1', executedAt, idempotencyKey: id, type: 'custody', amount };
+  }
+
+  function estimate(ops: LedgerOperation[]) {
+    const result = estimateTaxes(ops);
+    if (!result.ok) assert.fail(`No debería rechazarse: ${result.reason}`);
+    return result.estimate;
+  }
+
+  describe('Escala del ahorro', () => {
+    it('los tramos son 19/21/23/27/30 % con límites en 6.000, 50.000, 200.000 y 300.000 €', () => {
+      assert.deepEqual(
+        SAVINGS_TAX_BRACKETS.map((b) => [b.upTo, b.rate]),
+        [[6000, 0.19], [50000, 0.21], [200000, 0.23], [300000, 0.27], [Infinity, 0.3]],
+      );
+    });
+
+    it('la cuota acumulada coincide con la tabla de la AEAT en cada cambio de tramo', () => {
+      assert.equal(savingsTax(0), 0);
+      assert.equal(savingsTax(-100), 0);
+      assert.equal(savingsTax(1000), 190);
+      assert.equal(savingsTax(6000), 1140);
+      assert.equal(savingsTax(6001), 1140.21);
+      assert.equal(savingsTax(50000), 10380);
+      assert.equal(savingsTax(200000), 44880);
+      assert.equal(savingsTax(300000), 71880);
+      assert.equal(savingsTax(400000), 101880);
+    });
+  });
+
+  describe('Lotes FIFO', () => {
+    it('compras a distinto precio y venta parcial: consume primero el lote antiguo con su comisión', () => {
+      const b1 = at(buy('VWCE', 10, 100, 2), D1);
+      const b2 = at(buy('VWCE', 10, 150, 3), D2);
+      const s = at(sell('VWCE', 15, 200, 1), D3);
+      const e = estimate([at(deposit(10000), D1), b1, b2, s]);
+
+      assert.equal(e.realized.length, 1);
+      const r = e.realized[0];
+      assert.equal(r.transmissionValue, 2999); // 3.000 − 1 de comisión de venta
+      // Lote 1 entero (1.000 + 2) y 5 de 10 del lote 2 (750 + 1,50 de comisión proporcional).
+      assert.deepEqual(
+        r.lots.map((l) => [l.buyOperationId, l.shares, l.acquisitionCost]),
+        [[b1.id, 10, 1002], [b2.id, 5, 751.5]],
+      );
+      assert.equal(r.acquisitionCost, 1753.5);
+      assert.equal(r.gain, 1245.5);
+      assert.equal(r.year, 2026);
+      assert.equal(e.years[0].taxableBase, 1245.5);
+      assert.equal(e.years[0].tax, 236.65); // 19 % de 1.245,50 = 236,645 → 236,65
+      assert.equal(e.provision, 236.65);
+    });
+
+    it('una segunda venta parte del lote que quedó a medias', () => {
+      const e = estimate([
+        at(deposit(10000), D1),
+        at(buy('VWCE', 10, 100, 2), D1),
+        at(buy('VWCE', 10, 150, 3), D2),
+        at(sell('VWCE', 15, 200, 1), D3),
+        at(sell('VWCE', 5, 140, 0), D4),
+      ]);
+      const second = e.realized[1];
+      assert.equal(second.acquisitionCost, 751.5); // 5 × 150 + 1,50 que quedaban de comisión
+      assert.equal(second.gain, -51.5);
+      assert.equal(e.years[0].gains, 1245.5);
+      assert.equal(e.years[0].losses, 51.5);
+      assert.equal(e.years[0].netGains, 1194);
+    });
+
+    it('cada ETF lleva sus propios lotes', () => {
+      const e = estimate([
+        at(deposit(5000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        at(buy('SXR8', 10, 300), D2),
+        at(sell('SXR8', 10, 310), D3),
+      ]);
+      assert.equal(e.realized[0].acquisitionCost, 3000);
+      assert.equal(e.realized[0].gain, 100);
+    });
+  });
+
+  describe('Compensación de pérdidas', () => {
+    it('las pérdidas compensan las ganancias del mismo año natural', () => {
+      const e = estimate([
+        at(deposit(5000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        at(buy('SXR8', 10, 100), D1),
+        at(sell('VWCE', 10, 150), D2), // +500
+        at(sell('SXR8', 10, 80), D3), // −200
+      ]);
+      assert.equal(e.years.length, 1);
+      assert.equal(e.years[0].netGains, 300);
+      assert.equal(e.years[0].taxableBase, 300);
+      assert.equal(e.years[0].tax, 57);
+      assert.equal(e.years[0].uncompensatedLosses, 0);
+    });
+
+    it('una pérdida de otro año no compensa (la estimación no la arrastra)', () => {
+      const e = estimate([
+        at(deposit(5000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        at(buy('SXR8', 10, 100), D1),
+        at(sell('VWCE', 10, 150), D2), // +500 en 2026
+        at(sell('SXR8', 10, 80), NEXT_YEAR), // −200 en 2027
+      ]);
+      assert.deepEqual(e.years.map((y) => y.year), [2026, 2027]);
+      assert.equal(e.years[0].tax, 95);
+      assert.equal(e.years[1].tax, 0);
+      assert.equal(e.years[1].netGains, -200);
+      assert.equal(e.years[1].uncompensatedLosses, 200);
+      assert.equal(e.provision, 95);
+    });
+
+    it('el saldo negativo compensa dividendos hasta el 25 %', () => {
+      const e = estimate([
+        at(deposit(20000), D1),
+        at(buy('VWRL', 100, 100), D1),
+        at(dividend('VWRL', 1000, 0), D2),
+        at(sell('VWRL', 50, 90), D3), // −500
+      ]);
+      const y = e.years[0];
+      assert.equal(y.capitalIncome, 1000);
+      assert.equal(y.lossesOffsetAgainstIncome, 250);
+      assert.equal(y.uncompensatedLosses, 250);
+      assert.equal(y.taxableBase, 750);
+      assert.equal(y.tax, 142.5);
+    });
+  });
+
+  describe('Dividendos, retenciones y custodia', () => {
+    it('la retención del 19 % cubre la cuota de un dividendo y no queda provisión', () => {
+      const e = estimate([at(deposit(2000), D1), at(buy('VWRL', 100, 10), D1), at(dividend('VWRL', 100), D2)]);
+      const y = e.years[0];
+      assert.equal(y.dividendsGross, 100);
+      assert.equal(y.tax, 19);
+      assert.equal(y.withholdings, 19);
+      assert.equal(y.provision, 0);
+      assert.equal(e.provision, 0);
+    });
+
+    it('la custodia se deduce de los dividendos y el exceso de retención no suma al valor neto', () => {
+      const e = estimate([
+        at(deposit(2000), D1),
+        at(buy('VWRL', 100, 10), D1),
+        at(dividend('VWRL', 100), D2),
+        custody(30, D3),
+      ]);
+      const y = e.years[0];
+      assert.equal(y.custodyDeducted, 30);
+      assert.equal(y.capitalIncome, 70);
+      assert.equal(y.tax, 13.3);
+      assert.equal(y.provision, 0);
+      assert.equal(y.excessWithholdings, 5.7);
+    });
+
+    it('la custodia sin dividendos no reduce las ganancias', () => {
+      const e = estimate([
+        at(deposit(2000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        custody(10, D2),
+        at(sell('VWCE', 10, 110), D3),
+      ]);
+      assert.equal(e.years[0].custodyDeducted, 0);
+      assert.equal(e.years[0].taxableBase, 100);
+    });
+  });
+
+  describe('Cambio de tramo', () => {
+    it('una ganancia de 10.000 € tributa 6.000 al 19 % y 4.000 al 21 %', () => {
+      const e = estimate([at(deposit(100000), D1), at(buy('VWCE', 100, 100), D1), at(sell('VWCE', 100, 200), D2)]);
+      assert.equal(e.years[0].taxableBase, 10000);
+      assert.equal(e.years[0].tax, 1140 + 840);
+    });
+
+    it('ganancias y dividendos suman en la misma base y cruzan el tramo juntos', () => {
+      const e = estimate([
+        at(deposit(100000), D1),
+        at(buy('VWRL', 1000, 50), D1),
+        at(dividend('VWRL', 1000), D2), // retención 190
+        at(sell('VWRL', 500, 60), D3), // +5.000
+      ]);
+      const y = e.years[0];
+      assert.equal(y.taxableBase, 6000);
+      assert.equal(y.tax, 1140);
+      assert.equal(y.provision, 950);
+      const e2 = estimate([
+        at(deposit(100000), D1),
+        at(buy('VWRL', 1000, 50), D1),
+        at(dividend('VWRL', 1000), D2),
+        at(sell('VWRL', 500, 62), D3), // +6.000
+      ]);
+      assert.equal(e2.years[0].tax, 1140 + 210); // los últimos 1.000 € ya van al 21 %
+    });
+  });
+
+  describe('Provisión y año natural', () => {
+    it('resta del valor neto y no toca el efectivo', () => {
+      const ops = [at(deposit(10000), D1), at(buy('VWCE', 10, 100), D1), at(sell('VWCE', 10, 200), D2)];
+      const state = derive(ops);
+      const e = estimate(ops);
+      assert.equal(state.cash, 11000); // el efectivo no descuenta impuestos
+      assert.equal(e.provision, 190);
+      const { totalValue } = valuePositions(state, {});
+      assert.equal(netValueAfterTaxes(totalValue, e), 10810);
+    });
+
+    it('el año se decide en hora de Madrid', () => {
+      assert.equal(taxYear('2026-12-31T22:59:59.000Z'), 2026);
+      assert.equal(taxYear('2026-12-31T23:00:00.000Z'), 2027);
+      assert.throws(() => taxYear('no es una fecha'));
+    });
+
+    it('sin ventas ni dividendos no hay años ni provisión', () => {
+      const e = estimate([at(deposit(1000), D1), at(buy('VWCE', 1, 100), D1)]);
+      assert.deepEqual(e.years, []);
+      assert.equal(e.provision, 0);
+    });
+
+    it('un libro inválido devuelve el mismo rechazo que el motor', () => {
+      expectReject(estimateTaxes([at(deposit(100), D1), at(sell('VWCE', 1, 100), D2)]), 'insufficient_shares');
     });
   });
 });

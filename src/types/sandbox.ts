@@ -168,3 +168,88 @@ export type LedgerRejectionCode =
 export type ApplyOperationResult =
   | { ok: true; state: LedgerState }
   | { ok: false; code: LedgerRejectionCode; reason: string };
+
+// ─── Impuestos estimados (SBX-05) ────────────────────────────────────────────
+// Estimación SIMPLIFICADA del IRPF del ahorro que generarían las ventas y los dividendos.
+// Es una provisión: resta del valor neto de la cartera, nunca del efectivo.
+
+/** Tramo de la escala del ahorro: se aplica `rate` a la parte de la base hasta `upTo` euros. */
+export interface SavingsTaxBracket {
+  /** Límite superior del tramo en euros (`Infinity` en el último). */
+  upTo: number;
+  /** Tipo como fracción (0.19 = 19 %). */
+  rate: number;
+}
+
+/** Parte de un lote FIFO que se vende en una operación `sell`. */
+export interface RealizedLotPart {
+  /** Id de la compra de origen. */
+  buyOperationId: string;
+  acquiredAt: IsoDateTime;
+  shares: Shares;
+  /** Coste fiscal de esta parte: participaciones × precio de compra + comisión proporcional. */
+  acquisitionCost: EUR;
+}
+
+/** Ganancia o pérdida patrimonial de una venta, con el detalle de los lotes FIFO consumidos. */
+export interface RealizedGain {
+  /** Id de la operación `sell`. */
+  operationId: string;
+  ticker: string;
+  soldAt: IsoDateTime;
+  /** Año natural (hora de Madrid) al que se imputa. */
+  year: number;
+  shares: Shares;
+  /** Valor de transmisión: importe bruto menos la comisión de venta. */
+  transmissionValue: EUR;
+  /** Valor de adquisición de los lotes consumidos (comisiones de compra incluidas). */
+  acquisitionCost: EUR;
+  /** `transmissionValue − acquisitionCost`; negativo si es pérdida. */
+  gain: EUR;
+  lots: RealizedLotPart[];
+}
+
+/** Liquidación estimada de un año natural. */
+export interface TaxYearSummary {
+  year: number;
+  /** Suma de las ganancias de las ventas con resultado positivo. */
+  gains: EUR;
+  /** Suma de las pérdidas de las ventas con resultado negativo (en positivo). */
+  losses: EUR;
+  /** Saldo de ganancias y pérdidas del año (`gains − losses`); negativo si dominan las pérdidas. */
+  netGains: EUR;
+  /** Dividendos brutos cobrados en el año. */
+  dividendsGross: EUR;
+  /** Custodia descontada de los dividendos como gasto deducible (como mucho, los dividendos del año). */
+  custodyDeducted: EUR;
+  /** Rendimiento del capital mobiliario: `dividendsGross − custodyDeducted` (≥ 0). */
+  capitalIncome: EUR;
+  /** Pérdida neta compensada con dividendos (hasta el 25 % de `capitalIncome`). */
+  lossesOffsetAgainstIncome: EUR;
+  /** Pérdida neta que no se ha podido compensar este año (la estimación no la arrastra). */
+  uncompensatedLosses: EUR;
+  /** Base liquidable del ahorro estimada. */
+  taxableBase: EUR;
+  /** Cuota íntegra estimada aplicando la escala del ahorro. */
+  tax: EUR;
+  /** Retenciones ya practicadas sobre los dividendos del año. */
+  withholdings: EUR;
+  /** Pendiente de pagar: `max(0, tax − withholdings)`. Es la provisión del año. */
+  provision: EUR;
+  /** Retenciones que excederían la cuota (`max(0, withholdings − tax)`). No suma al valor neto. */
+  excessWithholdings: EUR;
+}
+
+/** Resultado del cálculo de impuestos estimados de una cartera. */
+export interface TaxEstimate {
+  /** Ventas en orden de ejecución, con su resultado fiscal. */
+  realized: RealizedGain[];
+  /** Un resumen por año natural con ventas o dividendos, en orden ascendente. */
+  years: TaxYearSummary[];
+  /** Suma de las cuotas estimadas de todos los años. */
+  totalTax: EUR;
+  /** Suma de las retenciones de todos los años. */
+  totalWithholdings: EUR;
+  /** Provisión total: suma de `provision` de cada año. Resta del valor neto, no del efectivo. */
+  provision: EUR;
+}
