@@ -473,8 +473,21 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Inmutabilidad**: un trigger impide `update` en `sandbox_operations`, también con la clave de servicio. Las carteras sí se actualizan (`status`, `simulated_month`) con un `update` directo del servidor.
 - **Baja de cuenta**: todo se borra en cascada desde `auth.users`.
 
+### SBX-08 · Métricas (`src/engine/sandbox/metrics.ts`)
+- **Entrada**: `LedgerOperation[]` y `ValuationPoint[]` (`{ date, value }`): valor total (efectivo + posiciones a mercado) tras aplicar las operaciones con `executedAt <= date`. Quien llame (SBX-13, SBX-16, SBX-20) construye la serie con `valuePositions` y los cierres diarios; si hay `missingPrices`, debe señalarlo.
+- **TWR**: `timeWeightedReturn(ops, valuations)` encadena `(valor_final − ingresado_en_el_tramo) / valor_inicial`; los depósitos del tramo `(prev, cur]` se consideran al final. Índice base 100 en la primera valoración con saldo. Comisiones y custodia reducen la rentabilidad. Valores negativos/no finitos o fechas inválidas lanzan `Error`. Rentabilidades y caídas son **fracciones**.
+- **Caída máxima**: `maxDrawdown(series)` sobre el índice del TWR → `{ depth (fracción positiva), peakDate, troughDate, recoveryDate | null }`. Es la cifra que SBX-20 compara con el límite del nivel.
+- **Costes**: `summarizeCosts(ops, estimatedTaxes = 0)` → `{ fees (órdenes + sueltas), custody, estimatedTaxes, total, dividendWithholding }`. Los impuestos estimados los pasa el llamador (SBX-05); `dividendWithholding` es informativo y no entra en `total`.
+- **Todo junto**: `computePortfolioMetrics(ops, valuations, { estimatedTaxes? })` → `{ returns, maxDrawdown, costs, totalDeposited, gain }`.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-08 · sonet · en revisión
+- Hecho: `src/engine/sandbox/metrics.ts` con rentabilidad ponderada por tiempo (la aportación no cuenta como ganancia), máxima caída sobre esa serie y costes acumulados (comisiones, custodia, impuestos estimados). 16 tests nuevos en `scripts/sandbox/sandbox.test.ts` (82 en total, todos verdes).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-08". SBX-13/16 deben aportar la serie de valoraciones; SBX-20 usa `maxDrawdown().depth`; SBX-05 aporta `estimatedTaxes`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/engine/sandbox/metrics.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-09 · opus · en revisión
 - Hecho: sección 5 de `supabase/schema.sql` con `sandbox_portfolios`, `sandbox_operations` (RLS de solo lectura del dueño, sin escritura de cliente, borrado en cascada) y las funciones `sandbox_create_portfolio` y `sandbox_append_operations` (bloqueo `FOR UPDATE`, idempotencia por clave y por evento de dividendo, sin saldo ni participaciones negativas), ejecutables solo por `service_role`. Probado en PGlite 0.6.3 (Postgres 19 en memoria) con stubs de `auth.users`, `auth.uid()` y los roles de Supabase: el esquema se ejecuta dos veces sin error y pasan 27 casos (doble clic, saldo justo, lote que falla a medias, cartera ajena o archivada, decimales de más, RLS, permisos y cascada).
