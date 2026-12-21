@@ -443,3 +443,115 @@ describe('SBX-03 · Motor del libro: comprar, vender y saldo', () => {
     });
   });
 });
+
+// ─── SBX-06 · Dividendos ─────────────────────────────────────────────────────
+
+const dividends = await import('../../src/engine/sandbox/dividends.ts');
+const { DIVIDEND_WITHHOLDING, planDividends, resolveDividend, sharesHeldBefore, summarizeDividendWithholding } = dividends;
+
+function at<T extends LedgerOperation>(op: T, executedAt: string): T {
+  return { ...op, executedAt };
+}
+
+describe('SBX-06 · Dividendos de los ETF de distribución', () => {
+  const ctx = { portfolioId: 'p1' };
+  const ex = '2026-06-10T00:00:00.000Z';
+  const event = { ticker: 'VWRL', exDate: ex, amountPerShare: 0.5, payDate: '2026-06-15T00:00:00.000Z' };
+
+  it('cobra a quien tenía participaciones antes de la fecha ex', () => {
+    const ops = [at(deposit(5000), '2026-05-01T09:00:00.000Z'), at(buy('VWRL', 10, 100), '2026-06-09T23:59:59.000Z')];
+    const out = resolveDividend(ops, event, ctx);
+    assert.equal(out.kind, 'payable');
+    if (out.kind !== 'payable') return;
+    assert.equal(out.operation.amount, 5);
+    assert.equal(out.operation.withholding, DIVIDEND_WITHHOLDING);
+    assert.equal(out.operation.netAmount, 4.05);
+    assert.equal(out.operation.executedAt, '2026-06-15T00:00:00.000Z');
+    const r = appendOperation(ops, out.operation);
+    assert.ok(r.ok);
+    if (r.ok) assert.equal(r.state.totalDividendsNet, 4.05);
+  });
+
+  it('no cobra si compró el día ex o después', () => {
+    const ops = [at(deposit(5000), '2026-05-01T09:00:00.000Z'), at(buy('VWRL', 10, 100), ex)];
+    const out = resolveDividend(ops, event, ctx);
+    assert.equal(out.kind, 'skipped');
+    if (out.kind === 'skipped') assert.equal(out.reason, 'no_shares');
+  });
+
+  it('cobra solo lo que se tenía antes de la fecha ex y nada si se vendió todo', () => {
+    const ops = [
+      at(deposit(5000), '2026-05-01T09:00:00.000Z'),
+      at(buy('VWRL', 10, 100), '2026-05-02T09:00:00.000Z'),
+      at(sell('VWRL', 4, 100), '2026-06-01T09:00:00.000Z'),
+      at(buy('VWRL', 3, 100), '2026-06-12T09:00:00.000Z'),
+    ];
+    assert.equal(sharesHeldBefore(ops, 'VWRL', ex), 6);
+    const out = resolveDividend(ops, event, ctx);
+    assert.equal(out.kind === 'payable' && out.operation.amount, 3);
+    const sold = [...ops.slice(0, 2), at(sell('VWRL', 10, 100), '2026-06-09T09:00:00.000Z')];
+    assert.equal(resolveDividend(sold, event, ctx).kind, 'skipped');
+  });
+
+  it('solo cuenta el ticker del evento y respeta isDistributing', () => {
+    const ops = [at(deposit(5000), '2026-05-01T09:00:00.000Z'), at(buy('VWCE', 10, 100), '2026-05-02T09:00:00.000Z')];
+    const other = resolveDividend(ops, event, ctx);
+    assert.equal(other.kind === 'skipped' && other.reason, 'no_shares');
+    const acc = resolveDividend(ops, { ...event, ticker: 'VWCE' }, { ...ctx, isDistributing: () => false });
+    assert.equal(acc.kind === 'skipped' && acc.reason, 'not_distributing');
+  });
+
+  it('descarta eventos inválidos con motivo', () => {
+    const ops = [at(deposit(5000), '2026-05-01T09:00:00.000Z')];
+    for (const bad of [{ ...event, amountPerShare: 0 }, { ...event, amountPerShare: Number.NaN }, { ...event, exDate: 'hoy' }]) {
+      const out = resolveDividend(ops, bad, ctx);
+      assert.equal(out.kind === 'skipped' && out.reason, 'invalid_event');
+    }
+  });
+
+  it('aplicar dos veces el mismo evento no duplica el cobro', () => {
+    let ops: LedgerOperation[] = [at(deposit(5000), '2026-05-01T09:00:00.000Z'), at(buy('VWRL', 10, 100), '2026-05-02T09:00:00.000Z')];
+    const first = planDividends(ops, [event, { ...event }], ctx);
+    assert.equal(first.operations.length, 1);
+    assert.equal(first.skipped[0].reason, 'already_registered');
+    ops = [...ops, ...first.operations];
+    const second = planDividends(ops, [event], ctx);
+    assert.equal(second.operations.length, 0);
+    assert.equal(second.skipped[0].reason, 'already_registered');
+    // Mismo instante con otro formato de fecha: sigue siendo el mismo evento.
+    const again = planDividends(ops, [{ ...event, exDate: '2026-06-10T02:00:00+02:00' }], ctx);
+    assert.equal(again.operations.length, 0);
+    assert.equal(first.operations[0].idempotencyKey, 'dividend:VWRL|2026-06-10T00:00:00.000Z');
+    expectReject(appendOperation(ops, first.operations[0]), 'duplicate');
+    assert.equal(derive(ops).totalDividendsNet, 4.05);
+  });
+
+  it('planifica varios eventos por orden de fecha ex y respeta compras intermedias', () => {
+    const ops = [
+      at(deposit(5000), '2026-01-01T09:00:00.000Z'),
+      at(buy('VWRL', 10, 100), '2026-01-02T09:00:00.000Z'),
+      at(buy('VWRL', 10, 100), '2026-04-01T09:00:00.000Z'),
+    ];
+    const plan = planDividends(ops, [
+      { ticker: 'VWRL', exDate: '2026-06-10T00:00:00.000Z', amountPerShare: 1 },
+      { ticker: 'VWRL', exDate: '2026-03-10T00:00:00.000Z', amountPerShare: 1 },
+    ], ctx);
+    assert.deepEqual(plan.operations.map((o) => o.amount), [10, 20]);
+    assert.equal(derive([...ops, ...plan.operations]).totalDividendsNet, 24.3);
+  });
+
+  it('refleja la retención como dato para impuestos, por año natural', () => {
+    const ops = [
+      at(deposit(5000), '2025-01-01T09:00:00.000Z'),
+      at(buy('VWRL', 10, 100), '2025-01-02T09:00:00.000Z'),
+    ];
+    const plan = planDividends(ops, [
+      { ticker: 'VWRL', exDate: '2025-12-10T00:00:00.000Z', amountPerShare: 1 },
+      { ticker: 'VWRL', exDate: '2026-03-10T00:00:00.000Z', amountPerShare: 2 },
+    ], ctx);
+    const summary = summarizeDividendWithholding([...ops, ...plan.operations]);
+    assert.deepEqual(summary.total, { gross: 30, withheld: 5.7, net: 24.3 });
+    assert.deepEqual(summary.byYear[2025], { gross: 10, withheld: 1.9, net: 8.1 });
+    assert.deepEqual(summary.byYear[2026], { gross: 20, withheld: 3.8, net: 16.2 });
+  });
+});
