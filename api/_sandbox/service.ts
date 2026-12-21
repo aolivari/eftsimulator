@@ -6,10 +6,13 @@
 import { BROKER_CONFIGS } from '../../src/data/brokers.js';
 import { getSandboxEtf, isSandboxTicker } from '../../src/data/sandboxCatalog.js';
 import {
+  detectPositionSplits,
+  valuePositionsWithSplits,
+} from '../../src/engine/sandbox/accrual.js';
+import {
   appendOperation,
   deriveLedgerState,
   roundEur,
-  valuePositions,
 } from '../../src/engine/sandbox/ledger.js';
 import { quoteBrokerBuy, quoteBrokerSell } from '../../src/engine/sandbox/orders.js';
 import {
@@ -19,6 +22,7 @@ import {
 } from '../../src/engine/sandbox/taxes.js';
 import type {
   BuyOperation,
+  CorporateSplitEvent,
   EUR,
   IsoDateTime,
   LedgerOperation,
@@ -27,9 +31,15 @@ import type {
   SandboxPortfolio,
   SellOperation,
   Shares,
+  SplitWarning,
   TaxEstimate,
 } from '../../src/types/sandbox.js';
-import type { SandboxMarketQuote, SandboxQuoteProvider } from './quotes.js';
+import { accrueSandboxPortfolioOnOpen } from './accrual.js';
+import type {
+  SandboxCorporateEventsProvider,
+  SandboxMarketQuote,
+  SandboxQuoteProvider,
+} from './quotes.js';
 import type { SandboxStore } from './store.js';
 
 /** Límite superior razonable por cartera/ingreso para encajar con holgura en `numeric(14, 2)`. */
@@ -75,10 +85,14 @@ export interface SandboxApiErrorBody {
 }
 
 export interface AccrualSummary {
-  /** Operaciones vencidas añadidas al abrir la cartera (0 en SBX-10; SBX-11 conectará aquí el devengo). */
+  /** Operaciones vencidas añadidas al abrir la cartera (aportaciones, dividendos y custodia en SBX-11). */
   appliedCount: number;
-  /** Avisos informativos del devengo (p. ej. splits o custodia aplazada en SBX-11). */
+  /** Avisos informativos del devengo en español (splits, custodia aplazada o incidencias de proveedor). */
   warnings: string[];
+  /** Custodia pendiente de cobro por falta de efectivo al cierre del último trimestre natural cerrado. */
+  deferredCustody?: EUR;
+  /** Posiciones abiertas afectadas por splits posteriores a su compra, con ratio, fechas y ajuste. */
+  splitWarnings?: SplitWarning[];
 }
 
 export interface AccrualContext {
@@ -88,6 +102,7 @@ export interface AccrualContext {
   now: IsoDateTime;
   store: SandboxStore;
   quotes: SandboxQuoteProvider;
+  events?: SandboxCorporateEventsProvider;
 }
 
 export type AccrueOnOpenHook = (
@@ -95,7 +110,7 @@ export type AccrueOnOpenHook = (
 ) => Promise<{ operations: LedgerOperation[]; accrual: AccrualSummary }>;
 
 export interface PortfolioValuationSnapshot {
-  /** Valor de mercado de las posiciones abiertas (las de `missingPrices` van valoradas a coste). */
+  /** Valor de mercado de las posiciones abiertas (ajustado por splits si aplica; las de `missingPrices` van a coste). */
   positionsValue: EUR;
   /** Valor bruto total (`cash + positionsValue`). */
   totalValue: EUR;
@@ -107,6 +122,8 @@ export interface PortfolioValuationSnapshot {
   quotes: Record<string, SandboxMarketQuote>;
   /** Motivo de fallo por ticker cuando alguno entra en `missingPrices`. */
   quoteErrors: Record<string, string>;
+  /** Posiciones abiertas afectadas por splits posteriores a su compra (nunca se valoran mal en silencio). */
+  splitWarnings: SplitWarning[];
   /** Instante del servidor en el que se calculó el snapshot. */
   asOf: IsoDateTime;
 }
@@ -177,8 +194,10 @@ export interface SandboxRequestEnvelope {
 export interface SandboxServiceDeps {
   store: SandboxStore | null;
   quotes: SandboxQuoteProvider;
+  /** Proveedor inyectable de eventos corporativos de Yahoo Finance (dividendos, splits y cierres en EUR). */
+  events?: SandboxCorporateEventsProvider;
   now?: () => IsoDateTime;
-  /** Punto de extensión preparado para SBX-11 (devengo de aportaciones, custodia y dividendos al abrir). */
+  /** Hook de devengo al abrir o antes de operar (`accrueSandboxPortfolioOnOpen` por defecto, SBX-11). */
   accrueOnOpen?: AccrueOnOpenHook;
 }
 
@@ -474,8 +493,28 @@ async function buildPortfolioSnapshot(params: {
     }),
   );
 
-  const valued = valuePositions(state, prices);
+  const splitsByTicker: Record<string, readonly CorporateSplitEvent[]> = {};
+  for (const sw of accrual.splitWarnings ?? []) {
+    if (sw.splits.length > 0) {
+      splitsByTicker[sw.ticker] = sw.splits;
+    }
+  }
+  const activeSplitWarnings = detectPositionSplits(state.positions, splitsByTicker, nowIso);
+  const valued = valuePositionsWithSplits(state, prices, activeSplitWarnings);
   const netValue = netValueAfterTaxes(valued.totalValue, taxRes.estimate);
+
+  const priorSplitMessages = new Set((accrual.splitWarnings ?? []).map((sw) => sw.message));
+  const syncedWarnings = accrual.warnings.filter((w) => !priorSplitMessages.has(w));
+  for (const sw of activeSplitWarnings) {
+    if (!syncedWarnings.includes(sw.message)) {
+      syncedWarnings.push(sw.message);
+    }
+  }
+
+  const normalizedAccrual: AccrualSummary =
+    accrual.splitWarnings !== undefined
+      ? { ...accrual, warnings: syncedWarnings, splitWarnings: activeSplitWarnings }
+      : accrual;
 
   return {
     ok: true,
@@ -490,19 +529,17 @@ async function buildPortfolioSnapshot(params: {
         missingPrices: valued.missingPrices,
         quotes,
         quoteErrors,
+        splitWarnings: activeSplitWarnings,
         asOf: nowIso,
       },
       taxes: taxRes.estimate,
       taxNote: TAX_ESTIMATE_NOTE,
-      accrual,
+      accrual: normalizedAccrual,
     },
   };
 }
 
-const defaultAccrueOnOpen: AccrueOnOpenHook = async ({ operations }) => ({
-  operations,
-  accrual: { appliedCount: 0, warnings: [] },
-});
+const defaultAccrueOnOpen: AccrueOnOpenHook = accrueSandboxPortfolioOnOpen;
 
 function buildExistingOrderQuoteInfo(op: BuyOperation | SellOperation): SandboxMarketQuote {
   const etf = getSandboxEtf(op.ticker);
@@ -618,11 +655,20 @@ export async function handleSandboxRequest(
         if (existingByKey.portfolio.mode !== 'sandbox') {
           return fail(409, 'duplicate', 'Esa clave de creación ya pertenece a otra partida.');
         }
-        const ops = await deps.store.listOperations(userId, existingByKey.portfolio.id);
+        const initialExistingOps = await deps.store.listOperations(userId, existingByKey.portfolio.id);
+        const accruedExisting = await accrueOnOpen({
+          userId,
+          portfolio: existingByKey.portfolio,
+          operations: initialExistingOps,
+          now: nowIso,
+          store: deps.store,
+          quotes: deps.quotes,
+          events: deps.events,
+        });
         const snap = await buildPortfolioSnapshot({
           portfolio: existingByKey.portfolio,
-          operations: ops,
-          accrual: { appliedCount: 0, warnings: [] },
+          operations: accruedExisting.operations,
+          accrual: accruedExisting.accrual,
           quotesProvider: deps.quotes,
           nowIso,
         });
@@ -669,7 +715,7 @@ export async function handleSandboxRequest(
       const snap = await buildPortfolioSnapshot({
         portfolio: record.portfolio,
         operations: ops,
-        accrual: { appliedCount: 0, warnings: [] },
+        accrual: { appliedCount: 0, deferredCustody: 0, warnings: [], splitWarnings: [] },
         quotesProvider: deps.quotes,
         nowIso,
       });
@@ -708,6 +754,7 @@ export async function handleSandboxRequest(
         now: nowIso,
         store: deps.store,
         quotes: deps.quotes,
+        events: deps.events,
       });
 
       const snap = await buildPortfolioSnapshot({
@@ -734,7 +781,18 @@ export async function handleSandboxRequest(
       return fail(409, 'portfolio_not_active', 'La cartera está cerrada y no admite operaciones.');
     }
 
-    const existingOps = await deps.store.listOperations(userId, active.portfolio.id);
+    const rawExistingOps = await deps.store.listOperations(userId, active.portfolio.id);
+    // Pone al día aportaciones, dividendos y custodia vencidos antes de ejecutar la orden (SBX-11).
+    const accruedBeforeOrder = await accrueOnOpen({
+      userId,
+      portfolio: active.portfolio,
+      operations: rawExistingOps,
+      now: nowIso,
+      store: deps.store,
+      quotes: deps.quotes,
+      events: deps.events,
+    });
+    const existingOps = accruedBeforeOrder.operations;
     const { ticker, idempotencyKey } = validatedOrder.value;
 
     // 1. Si la clave de idempotencia ya figura en el libro, devolvemos la orden previa sin volver a operar.
@@ -746,7 +804,7 @@ export async function handleSandboxRequest(
       const snap = await buildPortfolioSnapshot({
         portfolio: active.portfolio,
         operations: existingOps,
-        accrual: { appliedCount: 0, warnings: [] },
+        accrual: accruedBeforeOrder.accrual,
         quotesProvider: deps.quotes,
         nowIso,
       });
@@ -853,7 +911,7 @@ export async function handleSandboxRequest(
     const snap = await buildPortfolioSnapshot({
       portfolio: active.portfolio,
       operations: updatedOps,
-      accrual: { appliedCount: 0, warnings: [] },
+      accrual: accruedBeforeOrder.accrual,
       quotesProvider: deps.quotes,
       nowIso,
       knownQuotes,

@@ -3165,3 +3165,795 @@ describe('SBX-20 · Niveles y puntuación de la campaña', () => {
     });
   });
 });
+
+
+// ─── SBX-11 · Devengo al abrir: aportaciones, custodia y dividendos ──────────
+
+const sbx11_accrualEngine = await import('../../src/engine/sandbox/accrual.ts');
+const sbx11_quotesMod = await import('../../api/_sandbox/quotes.ts');
+const sbx11_serviceMod = await import('../../api/_sandbox/service.ts');
+const sbx11_mappersMod = await import('../../api/_sandbox/mappers.ts');
+const sbx11_ledgerMod = await import('../../src/engine/sandbox/ledger.ts');
+const sbx11_catalogMod = await import('../../src/data/sandboxCatalog.ts');
+
+import type {
+  SandboxCreateResponseBody as sbx11_SandboxCreateResponseBody,
+  SandboxOrderResponseBody as sbx11_SandboxOrderResponseBody,
+  SandboxStateResponseBody as sbx11_SandboxStateResponseBody,
+} from '../../api/_sandbox/service.ts';
+import type {
+  YahooChartLike as sbx11_YahooChartLike,
+  YahooQuoteLike as sbx11_YahooQuoteLike,
+} from '../../api/_sandbox/quotes.ts';
+import type {
+  SandboxOperationRow as sbx11_SandboxOperationRow,
+  SandboxPortfolioRow as sbx11_SandboxPortfolioRow,
+} from '../../api/_sandbox/mappers.ts';
+import type { SandboxStore as sbx11_SandboxStore } from '../../api/_sandbox/store.ts';
+
+function sbx11_createTestStore() {
+  const tokenToUser = new Map<string, string>([
+    ['tok-ana', 'user-ana'],
+    ['tok-luis', 'user-luis'],
+  ]);
+  const portfolioRows: sbx11_SandboxPortfolioRow[] = [];
+  const operationRows: sbx11_SandboxOperationRow[] = [];
+  let idSeq = 0;
+  let appendCalls = 0;
+  const nextId = (prefix: string) => `${prefix}-${++idSeq}`;
+
+  const store: sbx11_SandboxStore & {
+    getAppendCalls: () => number;
+    archivePortfolio: (portfolioId: string) => void;
+  } = {
+    getAppendCalls: () => appendCalls,
+    archivePortfolio(portfolioId: string) {
+      const p = portfolioRows.find((r) => r.id === portfolioId);
+      if (p) p.status = 'archived';
+    },
+    async verifyAccessToken(token: string) {
+      const userId = tokenToUser.get(token.trim());
+      return userId ? { userId } : null;
+    },
+    async findActivePortfolio(userId, mode) {
+      const found = [...portfolioRows]
+        .reverse()
+        .find((r) => r.user_id === userId && r.mode === mode && r.status === 'active');
+      return found ? sbx11_mappersMod.mapPortfolioRow(found) : null;
+    },
+    async findPortfolioById(userId, portfolioId) {
+      const found = portfolioRows.find((r) => r.user_id === userId && r.id === portfolioId);
+      return found ? sbx11_mappersMod.mapPortfolioRow(found) : null;
+    },
+    async findPortfolioByCreationKey(userId, creationKey) {
+      const found = portfolioRows.find(
+        (r) => r.user_id === userId && r.creation_key === creationKey,
+      );
+      return found ? sbx11_mappersMod.mapPortfolioRow(found) : null;
+    },
+    async listOperations(userId, portfolioId) {
+      const rows = operationRows.filter(
+        (r) => r.user_id === userId && r.portfolio_id === portfolioId,
+      );
+      return sbx11_mappersMod.sortOperationRows(rows).map(sbx11_mappersMod.mapOperationRow);
+    },
+    async createPortfolio(input) {
+      const existing = portfolioRows.find(
+        (r) => r.user_id === input.userId && r.creation_key === input.creationKey,
+      );
+      if (existing) {
+        return { ok: true, portfolioId: existing.id, created: false };
+      }
+      const portfolioId = nextId('sbx11-pf');
+      portfolioRows.push({
+        id: portfolioId,
+        user_id: input.userId,
+        mode: input.mode,
+        broker_id: input.brokerId,
+        initial_capital: input.initialCapital.toFixed(2),
+        monthly_contribution: input.monthlyContribution.toFixed(2),
+        level: input.level ?? null,
+        simulated_month: input.simulatedMonth ?? null,
+        status: 'active',
+        creation_key: input.creationKey,
+        created_at: input.startedAt,
+      });
+      operationRows.push({
+        id: nextId('sbx11-op'),
+        portfolio_id: portfolioId,
+        user_id: input.userId,
+        type: 'deposit',
+        executed_at: input.startedAt,
+        idempotency_key: 'initial-deposit',
+        ticker: null,
+        shares: null,
+        price: null,
+        amount: input.initialCapital.toFixed(2),
+        fee: '0.00',
+        withholding: null,
+        net_amount: null,
+        ex_date: null,
+        created_at: input.startedAt,
+      });
+      return { ok: true, portfolioId, created: true };
+    },
+    async appendOperations(input) {
+      appendCalls++;
+      const pRow = portfolioRows.find(
+        (r) => r.id === input.portfolioId && r.user_id === input.userId,
+      );
+      if (!pRow) {
+        return {
+          ok: false,
+          code: 'portfolio_not_found',
+          reason: 'La cartera no existe.',
+          idempotencyKey: null,
+        };
+      }
+      if (pRow.status !== 'active') {
+        return {
+          ok: false,
+          code: 'portfolio_not_active',
+          reason: 'La cartera no está activa.',
+          idempotencyKey: null,
+        };
+      }
+
+      const currentOps = await store.listOperations(input.userId, input.portfolioId);
+      let derived = sbx11_ledgerMod.deriveLedgerState(currentOps);
+      if (!derived.ok) {
+        return { ok: false, code: derived.code, reason: derived.reason, idempotencyKey: null };
+      }
+
+      const staged: sbx11_SandboxOperationRow[] = [];
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+
+      for (const op of input.operations) {
+        const payload = sbx11_mappersMod.toRpcOperationPayload(op);
+        const already = operationRows.some(
+          (r) => r.portfolio_id === input.portfolioId && r.idempotency_key === payload.idempotencyKey,
+        );
+        if (already) {
+          duplicates.push(payload.idempotencyKey);
+          continue;
+        }
+
+        const newId = nextId('sbx11-op');
+        const row: sbx11_SandboxOperationRow = {
+          id: newId,
+          portfolio_id: input.portfolioId,
+          user_id: input.userId,
+          type: payload.type,
+          executed_at: payload.executedAt,
+          idempotency_key: payload.idempotencyKey,
+          ticker: payload.ticker ?? null,
+          shares: payload.shares !== undefined ? payload.shares.toFixed(4) : null,
+          price: payload.price !== undefined ? payload.price.toFixed(4) : null,
+          amount: payload.amount.toFixed(2),
+          fee: (payload.fee ?? 0).toFixed(2),
+          withholding: payload.withholding !== undefined ? payload.withholding.toFixed(4) : null,
+          net_amount: payload.netAmount !== undefined ? payload.netAmount.toFixed(2) : null,
+          ex_date: payload.exDate ?? null,
+          created_at: payload.executedAt,
+        };
+
+        const mapped = sbx11_mappersMod.mapOperationRow(row);
+        const applied = sbx11_ledgerMod.applyOperation(derived.state, mapped);
+        if (!applied.ok) {
+          return {
+            ok: false,
+            code: applied.code,
+            reason: applied.reason,
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+        derived = { ok: true, state: applied.state };
+        staged.push(row);
+        inserted.push({ id: newId, idempotencyKey: payload.idempotencyKey });
+      }
+
+      operationRows.push(...staged);
+      return { ok: true, cash: derived.state.cash, inserted, duplicates };
+    },
+  };
+
+  return store;
+}
+
+function sbx11_makeProviders(params: {
+  quotes: Record<string, sbx11_YahooQuoteLike | Error>;
+  charts?: Record<string, sbx11_YahooChartLike | Error>;
+}) {
+  const chartCalls: Array<{ symbol: string; from: string; to: string }> = [];
+  const quoteProvider = sbx11_quotesMod.createYahooQuoteProvider(async (symbol) => {
+    const entry = params.quotes[symbol];
+    if (entry instanceof Error) throw entry;
+    return entry ?? null;
+  });
+  const eventsProvider = sbx11_quotesMod.createYahooCorporateEventsProvider(
+    async (symbol, window) => {
+      chartCalls.push({ symbol, from: window.from, to: window.to });
+      const entry = params.charts?.[symbol];
+      if (entry instanceof Error) throw entry;
+      return entry ?? { meta: { currency: 'EUR', symbol }, events: {}, quotes: [] };
+    },
+  );
+  return { quoteProvider, eventsProvider, chartCalls };
+}
+
+describe('SBX-11 · Devengo al abrir: aportaciones, custodia y dividendos', () => {
+  it('devenga varios meses y trimestres cerrados en orden cronológico real (aportaciones, dividendos en exDate y custodia) en un solo lote atómico e idempotente', async () => {
+    const store = sbx11_createTestStore();
+    const { quoteProvider, eventsProvider } = sbx11_makeProviders({
+      quotes: {
+        'VWRL.AS': {
+          regularMarketPrice: 110,
+          currency: 'EUR',
+          regularMarketTime: '2026-10-20T09:00:00.000Z',
+          marketState: 'REGULAR',
+        },
+        'VWCE.DE': {
+          regularMarketPrice: 130,
+          currency: 'EUR',
+          regularMarketTime: '2026-10-20T09:00:00.000Z',
+          marketState: 'REGULAR',
+        },
+      },
+      charts: {
+        'VWRL.AS': {
+          meta: { currency: 'EUR', symbol: 'VWRL.AS' },
+          events: {
+            dividends: [
+              // Anterior a la compra del 16 de enero: NO debe cobrarse
+              { date: '2025-12-18T08:00:00.000Z', amount: 0.45 },
+              // Tres dividendos trimestrales vencidos mientras estaba en cartera
+              { date: '2026-03-26T08:00:00.000Z', amount: 0.5 },
+              { date: '2026-06-25T08:00:00.000Z', amount: 0.55 },
+              { date: '2026-09-24T08:00:00.000Z', amount: 0.6 },
+              // Anunciado a futuro (> now): NO debe devengarse todavía
+              { date: '2026-12-20T08:00:00.000Z', amount: 0.65 },
+            ],
+          },
+        },
+        // Aunque Yahoo devolviera un evento espurio en un ETF de acumulación, `isDistributing` lo descarta
+        'VWCE.DE': {
+          meta: { currency: 'EUR', symbol: 'VWCE.DE' },
+          events: {
+            dividends: [{ date: '2026-06-15T08:00:00.000Z', amount: 1.0 }],
+          },
+        },
+      },
+    });
+
+    // 1. Alta el 15 de enero de 2026 en ING Plan Activo (5.000 € + 200 €/mes)
+    const createRes = await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'ing_active',
+          initialCapital: 5000,
+          monthlyContribution: 200,
+          creationKey: 'sbx11-crono',
+        },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-01-15T10:00:00.000Z' },
+    );
+    assert.equal(createRes.status, 201);
+
+    // 2. El 16 de enero compra 20 VWRL (dist, 2.000 € + 5 € comisión ING) y 10 VWCE (acc, 1.200 € + 4,20 € comisión ING)
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'VWRL', shares: 20, idempotencyKey: 'b-vwrl' },
+      },
+      {
+        store,
+        quotes: sbx11_quotesMod.createYahooQuoteProvider(async () => ({
+          regularMarketPrice: 100,
+          currency: 'EUR',
+          regularMarketTime: '2026-01-16T11:00:00.000Z',
+          marketState: 'REGULAR',
+        })),
+        events: eventsProvider,
+        now: () => '2026-01-16T11:00:00.000Z',
+      },
+    );
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'VWCE', shares: 10, idempotencyKey: 'b-vwce' },
+      },
+      {
+        store,
+        quotes: sbx11_quotesMod.createYahooQuoteProvider(async () => ({
+          regularMarketPrice: 120,
+          currency: 'EUR',
+          regularMarketTime: '2026-01-16T11:05:00.000Z',
+          marketState: 'REGULAR',
+        })),
+        events: eventsProvider,
+        now: () => '2026-01-16T11:05:00.000Z',
+      },
+    );
+
+    const callsBeforeOpen = store.getAppendCalls();
+
+    // 3. Cartera sin abrir durante 9 meses hasta el 20 de octubre de 2026 (Q1, Q2 y Q3 cerrados; Q4 en curso)
+    const open1 = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-10-20T09:00:00.000Z' },
+    );
+    assert.equal(open1.status, 200);
+    const body1 = open1.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    assert.ok(body1.portfolio);
+
+    // Persistencia en un ÚNICO llamado atómico a `store.appendOperations`
+    assert.equal(store.getAppendCalls() - callsBeforeOpen, 1);
+
+    // 9 aportaciones (feb..oct) + 3 dividendos VWRL + 2 custodias (Q2 y Q3; en Q1 sí operó en ING Activo -> 0 €) = 14 operaciones nuevas
+    assert.equal(body1.accrual.appliedCount, 14);
+    assert.equal(body1.accrual.deferredCustody, 0);
+    assert.deepEqual(body1.accrual.splitWarnings, []);
+
+    const keys = body1.operations.map((op) => op.idempotencyKey);
+    assert.deepEqual(keys, [
+      'initial-deposit',
+      'b-vwrl',
+      'b-vwce',
+      'contribution:2026-02',
+      'contribution:2026-03',
+      'dividend:VWRL|2026-03-26T08:00:00.000Z',
+      'contribution:2026-04',
+      'contribution:2026-05',
+      'contribution:2026-06',
+      'dividend:VWRL|2026-06-25T08:00:00.000Z',
+      'custody:2026-Q2',
+      'contribution:2026-07',
+      'contribution:2026-08',
+      'contribution:2026-09',
+      'dividend:VWRL|2026-09-24T08:00:00.000Z',
+      'custody:2026-Q3',
+      'contribution:2026-10',
+    ]);
+
+    // Todas las operaciones están en orden cronológico real y llevan su fecha real de vencimiento
+    for (let i = 1; i < body1.operations.length; i++) {
+      assert.ok(
+        Date.parse(body1.operations[i].executedAt) >=
+          Date.parse(body1.operations[i - 1].executedAt),
+      );
+    }
+
+    const q2Custody = body1.operations.find((op) => op.idempotencyKey === 'custody:2026-Q2')!;
+    assert.equal(q2Custody.executedAt, '2026-06-30T23:59:59.999Z');
+    assert.equal(q2Custody.amount, 9.68); // 2 ETFs * 4,84 € en ING Activo sin operar en Q2
+
+    const q3Custody = body1.operations.find((op) => op.idempotencyKey === 'custody:2026-Q3')!;
+    assert.equal(q3Custody.executedAt, '2026-09-30T23:59:59.999Z');
+    assert.equal(q3Custody.amount, 9.68);
+
+    const div1 = body1.operations.find(
+      (op) => op.idempotencyKey === 'dividend:VWRL|2026-03-26T08:00:00.000Z',
+    )!;
+    assert.equal(div1.type, 'dividend');
+    if (div1.type === 'dividend') {
+      assert.equal(div1.executedAt, '2026-03-26T08:00:00.000Z'); // fechado en exDate
+      assert.equal(div1.amount, 10); // 20 * 0,50 €
+      assert.equal(div1.withholding, 0.19);
+      assert.equal(div1.netAmount, 8.1);
+    }
+
+    // Cálculo exacto al céntimo del efectivo esperado:
+    // Inicial tras compras: 5000 - 2005 - 1204,20 = 1790,80 €
+    // + 9 aportaciones de 200 € = +1800,00 €
+    // + 3 dividendos netos: 8,10 + round(11 * 0,81 = 8,91) + round(12 * 0,81 = 9,72) = +26,73 €
+    // - 2 custodias: 9,68 * 2 = -19,36 €
+    const expectedCash = sbx11_ledgerMod.roundEur(1790.8 + 1800 + 8.1 + 8.91 + 9.72 - 19.36);
+    assert.equal(body1.state.cash, expectedCash);
+
+    // 4. Idempotencia estricta: abrir por segunda vez seguida no escribe nada y da el mismo saldo al céntimo
+    const callsBeforeSecondOpen = store.getAppendCalls();
+    const open2 = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'get' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-10-20T09:00:05.000Z' },
+    );
+    assert.equal(open2.status, 200);
+    const body2 = open2.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    assert.equal(body2.accrual.appliedCount, 0);
+    assert.equal(store.getAppendCalls(), callsBeforeSecondOpen);
+    assert.equal(body2.operations.length, body1.operations.length);
+    assert.equal(body2.state.cash, body1.state.cash);
+    assert.equal(body2.valuation.totalValue, body1.valuation.totalValue);
+    assert.equal(body2.valuation.netValue, body1.valuation.netValue);
+  });
+
+  it('cobra custodia solo hasta el efectivo disponible (limitCustodyToCash) sin dejar saldo negativo y arrastra el resto al siguiente trimestre con dividendo o aportación', async () => {
+    const store = sbx11_createTestStore();
+    const charts: Record<string, sbx11_YahooChartLike> = {
+      'VWRL.AS': {
+        meta: { currency: 'EUR', symbol: 'VWRL.AS' },
+        events: { dividends: [] },
+      },
+    };
+    const { quoteProvider, eventsProvider } = sbx11_makeProviders({
+      quotes: {
+        'VWRL.AS': {
+          regularMarketPrice: 100,
+          currency: 'EUR',
+          regularMarketTime: '2026-01-10T10:05:00.000Z',
+          marketState: 'REGULAR',
+        },
+      },
+      charts,
+    });
+
+    // Alta en `ing_inactive` (4,84 €/trimestre por ETF) con 1.002 € y 0 €/mes de aportación
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'ing_inactive',
+          initialCapital: 1002,
+          monthlyContribution: 0,
+          creationKey: 'sbx11-custodia-parcial',
+        },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-01-10T10:00:00.000Z' },
+    );
+
+    // Compra 10 VWRL a 99,70 € = 997,00 € + comisión ING (3 + 0,997 = 4,00 €) = 1.001,00 € -> queda 1,00 € en efectivo
+    const buyRes = await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'VWRL', shares: 10, idempotencyKey: 'buy-vwrl-tight' },
+      },
+      {
+        store,
+        quotes: sbx11_quotesMod.createYahooQuoteProvider(async () => ({
+          regularMarketPrice: 99.7,
+          currency: 'EUR',
+          regularMarketTime: '2026-01-10T10:05:00.000Z',
+          marketState: 'REGULAR',
+        })),
+        events: eventsProvider,
+        now: () => '2026-01-10T10:05:00.000Z',
+      },
+    );
+    assert.equal(buyRes.status, 200);
+    assert.equal((buyRes.body as sbx11_SandboxOrderResponseBody).state.cash, 1);
+
+    // 1. Apertura en abril (Q1 cerrado): custodia Q1 = 4,84 €, pero solo hay 1,00 € -> cobra 1,00 € y aplaza 3,84 €
+    const q2Open = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-04-15T10:00:00.000Z' },
+    );
+    assert.equal(q2Open.status, 200);
+    const q2Body = q2Open.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    assert.equal(q2Body.accrual.appliedCount, 1);
+    assert.equal(q2Body.state.cash, 0);
+    assert.equal(q2Body.accrual.deferredCustody, 3.84);
+    assert.ok(q2Body.accrual.warnings.some((w) => w.includes('3,84 €')));
+    const cQ1 = q2Body.operations.find((op) => op.idempotencyKey === 'custody:2026-Q1')!;
+    assert.equal(cQ1.amount, 1);
+    assert.equal(cQ1.executedAt, '2026-03-31T23:59:59.999Z');
+
+    // 2. Apertura en julio (Q2 cerrado sin nuevos ingresos, efectivo 0,00 €): no inserta custodia de 0 € y acumula 3,84 + 4,84 = 8,68 €
+    const q3Open = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-07-10T10:00:00.000Z' },
+    );
+    assert.equal(q3Open.status, 200);
+    const q3Body = q3Open.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    assert.equal(q3Body.accrual.appliedCount, 0);
+    assert.equal(q3Body.state.cash, 0);
+    assert.equal(q3Body.accrual.deferredCustody, 8.68);
+    assert.equal(
+      q3Body.operations.find((op) => op.idempotencyKey === 'custody:2026-Q2'),
+      undefined,
+    );
+
+    // 3. En septiembre entra un dividendo de 2,00 €/participación (20,00 € brutos -> 16,20 € netos).
+    //    Al abrir en octubre (Q3 cerrado), liquida la custodia de Q3 (4,84 €) + la aplazada de Q1 y Q2 (8,68 €) = 13,52 €.
+    charts['VWRL.AS'] = {
+      meta: { currency: 'EUR', symbol: 'VWRL.AS' },
+      events: {
+        dividends: [{ date: '2026-09-15T08:00:00.000Z', amount: 2.0 }],
+      },
+    };
+    const q4Open = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-10-10T10:00:00.000Z' },
+    );
+    assert.equal(q4Open.status, 200);
+    const q4Body = q4Open.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    assert.equal(q4Body.accrual.appliedCount, 2); // dividendo sep + custodia Q3 acumulada
+    assert.equal(q4Body.accrual.deferredCustody, 0);
+    const cQ3 = q4Body.operations.find((op) => op.idempotencyKey === 'custody:2026-Q3')!;
+    assert.equal(cQ3.amount, 13.52);
+    assert.equal(cQ3.executedAt, '2026-09-30T23:59:59.999Z');
+    assert.equal(q4Body.state.cash, 2.68); // 16,20 - 13,52
+  });
+
+  it('detecta splits de Yahoo sin valorar mal en silencio, omite dividendos en divisa no EUR con aviso y devenga antes de vender', async () => {
+    const store = sbx11_createTestStore();
+    const quotesTable: Record<string, sbx11_YahooQuoteLike> = {
+      'SXR8.DE': {
+        regularMarketPrice: 500,
+        currency: 'EUR',
+        regularMarketTime: '2026-02-01T10:00:00.000Z',
+        marketState: 'REGULAR',
+      },
+      'VWRL.AS': {
+        regularMarketPrice: 100,
+        currency: 'EUR',
+        regularMarketTime: '2026-02-01T10:00:00.000Z',
+        marketState: 'REGULAR',
+      },
+    };
+    const chartsTable: Record<string, sbx11_YahooChartLike> = {
+      'SXR8.DE': {
+        meta: { currency: 'EUR', symbol: 'SXR8.DE' },
+        events: {
+          // Split 4:1 el 1 de mayo de 2026 (epoch Unix en segundos, como devuelve Yahoo con validateResult:false)
+          splits: [
+            {
+              date: Math.floor(Date.parse('2026-05-01T08:00:00.000Z') / 1000),
+              numerator: 4,
+              denominator: 1,
+              splitRatio: '4:1',
+            },
+          ],
+        },
+      },
+      // Caso defensivo: Yahoo devuelve erróneamente USD en los eventos de VWRL -> se omite con warning sin inventar FX
+      'VWRL.AS': {
+        meta: { currency: 'USD', symbol: 'VWRL.AS' },
+        events: {
+          dividends: [{ date: '2026-03-20T08:00:00.000Z', amount: 0.8 }],
+        },
+      },
+    };
+    const { quoteProvider, eventsProvider } = sbx11_makeProviders({
+      quotes: quotesTable,
+      charts: chartsTable,
+    });
+
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'traderepublic',
+          initialCapital: 10000,
+          monthlyContribution: 0,
+          creationKey: 'sbx11-split-fx',
+        },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-02-01T10:00:00.000Z' },
+    );
+
+    // Compra lote 1 antes del split: 10 SXR8 a 500 € (5.000 € + 1 € comisión) y 10 VWRL a 100 € (1.000 € + 1 €)
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'SXR8', shares: 10, idempotencyKey: 'b-sxr8-pre' },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-02-01T10:05:00.000Z' },
+    );
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'VWRL', shares: 10, idempotencyKey: 'b-vwrl-fx' },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-02-01T10:06:00.000Z' },
+    );
+
+    // Tras el split 4:1 del 1 de mayo, el precio de SXR8 pasa a 125 €; compra lote 2 post-split de 5 participaciones el 15 de mayo
+    quotesTable['SXR8.DE'] = {
+      regularMarketPrice: 125,
+      currency: 'EUR',
+      regularMarketTime: '2026-05-15T10:00:00.000Z',
+      marketState: 'REGULAR',
+    };
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'SXR8', shares: 5, idempotencyKey: 'b-sxr8-post' },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-05-15T10:00:00.000Z' },
+    );
+
+    // En junio SXR8 cotiza a 130 € post-split (lote 1: 10 * 4 = 40 equiv.; lote 2: 5 equiv. -> 45 * 130 = 5.850 €)
+    quotesTable['SXR8.DE'] = {
+      regularMarketPrice: 130,
+      currency: 'EUR',
+      regularMarketTime: '2026-06-10T10:00:00.000Z',
+      marketState: 'REGULAR',
+    };
+    const juneState = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-06-10T10:00:00.000Z' },
+    );
+    assert.equal(juneState.status, 200);
+    const juneBody = juneState.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+
+    // 1. El dividendo en USD de VWRL se omitió sin tocar el efectivo y dejando warning explícito
+    assert.equal(
+      juneBody.operations.some((op) => op.type === 'dividend'),
+      false,
+    );
+    assert.ok(juneBody.accrual.warnings.some((w) => w.includes('USD') && w.includes('VWRL')));
+
+    // 2. El split 4:1 de SXR8 está marcado en `accrual.splitWarnings`, `valuation.splitWarnings` y `accrual.warnings`
+    assert.equal(juneBody.accrual.splitWarnings?.length, 1);
+    assert.equal(juneBody.valuation.splitWarnings.length, 1);
+    const sw = juneBody.valuation.splitWarnings[0];
+    assert.equal(sw.ticker, 'SXR8');
+    assert.equal(sw.recordedShares, 15);
+    assert.equal(sw.adjustedShares, 45);
+    assert.equal(sw.factor, 3);
+    assert.equal(sw.splits[0].splitRatio, '4:1');
+    assert.ok(juneBody.accrual.warnings.some((w) => w.includes('Split 4:1') && w.includes('SXR8')));
+
+    // Valoración ajustada: 45 * 130 € (SXR8) + 10 * 100 € (VWRL) = 5.850 + 1.000 = 6.850 € (nunca 15 * 130 + 1.000 = 2.950 €)
+    assert.equal(juneBody.valuation.positionsValue, 6850);
+
+    // 3. Cuando Yahoo corrige VWRL a EUR y el usuario lanza directamente `sell` de todo VWRL,
+    //    `accrueOnOpen` registra antes el dividendo fechado en `exDate` y luego cierra la posición sin error.
+    chartsTable['VWRL.AS'] = {
+      meta: { currency: 'EUR', symbol: 'VWRL.AS' },
+      events: {
+        dividends: [{ date: '2026-03-20T08:00:00.000Z', amount: 0.8 }],
+      },
+    };
+    const sellVwrl = await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'sell', ticker: 'VWRL', sellAll: true, idempotencyKey: 's-vwrl-after-ex' },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-06-12T10:00:00.000Z' },
+    );
+    assert.equal(sellVwrl.status, 200);
+    const sellBody = sellVwrl.body as sbx11_SandboxOrderResponseBody;
+    assert.equal(sellBody.accrual.appliedCount, 1);
+    const accruedDiv = sellBody.operations.find((op) => op.type === 'dividend')!;
+    assert.equal(accruedDiv.executedAt, '2026-03-20T08:00:00.000Z');
+    assert.equal(accruedDiv.amount, 8); // 10 * 0,80 €
+  });
+
+  it('no devenga en carteras archivadas ni en modos de campaña (predicado shouldAccruePortfolio)', () => {
+    const etf = sbx11_catalogMod.getSandboxEtf('VWRL')!;
+    const usdCheck = sbx11_quotesMod.validateYahooCorporateEvents(etf, {
+      meta: { currency: 'GBP' },
+      events: { dividends: [{ date: '2026-03-01T00:00:00.000Z', amount: 0.5 }] },
+    });
+    assert.equal(usdCheck.ok, false);
+    if (!usdCheck.ok) {
+      assert.equal(usdCheck.code, 'invalid_currency');
+    }
+
+    assert.equal(
+      sbx11_accrualEngine.shouldAccruePortfolio({ mode: 'sandbox', status: 'active' }),
+      true,
+    );
+    assert.equal(
+      sbx11_accrualEngine.shouldAccruePortfolio({ mode: 'sandbox', status: 'archived' }),
+      false,
+    );
+    assert.equal(
+      sbx11_accrualEngine.shouldAccruePortfolio({ mode: 'campaign_history', status: 'active' }),
+      false,
+    );
+    assert.equal(
+      sbx11_accrualEngine.shouldAccruePortfolio({ mode: 'campaign_live', status: 'active' }),
+      false,
+    );
+  });
+
+  it('calcula custodia porcentual de banca tradicional con cierres históricos y arrastra custodia aplazada en un único salto pluritrimestral', async () => {
+    const store = sbx11_createTestStore();
+    const { quoteProvider, eventsProvider } = sbx11_makeProviders({
+      quotes: {
+        'VWRL.AS': {
+          regularMarketPrice: 125,
+          currency: 'EUR',
+          regularMarketTime: '2026-07-15T10:00:00.000Z',
+          marketState: 'REGULAR',
+        },
+      },
+      charts: {
+        'VWRL.AS': {
+          meta: { currency: 'EUR', symbol: 'VWRL.AS' },
+          // A cierre de Q1 (31 mar) VWRL cierra a 110 € -> 200 * 110 = 22.000 € + 3 € efectivo = 22.003 €
+          // Custodia Q1 = round(22003 * 0,002 / 4) = 11,00 € (solo hay 3,00 € -> cobra 3,00 € y aplaza 8,00 €).
+          // En junio entra dividendo de 0,50 €/part. -> 100 € brutos -> 81,00 € netos.
+          // A cierre de Q2 (30 jun) VWRL cierra a 120 € -> 200 * 120 = 24.000 € + 81 € efectivo = 24.081 €
+          // Custodia Q2 = round(24081 * 0,002 / 4) = 12,04 € + 8,00 € aplazados de Q1 = 20,04 €.
+          quotes: [
+            { date: '2026-03-31T16:30:00.000Z', close: 110 },
+            { date: '2026-06-30T16:30:00.000Z', close: 120 },
+          ],
+          events: {
+            dividends: [{ date: '2026-06-15T08:00:00.000Z', amount: 0.5 }],
+          },
+        },
+      },
+    });
+
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'traditional_bank',
+          initialCapital: 20015,
+          monthlyContribution: 0,
+          creationKey: 'sbx11-trad-jump',
+        },
+      },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-01-10T10:00:00.000Z' },
+    );
+
+    // Compra 200 VWRL a 100 € = 20.000 € + 12 € comisión = 20.012 € -> quedan 3,00 € en efectivo
+    await sbx11_serviceMod.handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-ana',
+        query: {},
+        body: { action: 'buy', ticker: 'VWRL', shares: 200, idempotencyKey: 'b-trad-200' },
+      },
+      {
+        store,
+        quotes: sbx11_quotesMod.createYahooQuoteProvider(async () => ({
+          regularMarketPrice: 100,
+          currency: 'EUR',
+          regularMarketTime: '2026-01-10T10:05:00.000Z',
+          marketState: 'REGULAR',
+        })),
+        events: eventsProvider,
+        now: () => '2026-01-10T10:05:00.000Z',
+      },
+    );
+
+    // Un único salto directo hasta el 15 de julio (Q1 y Q2 cerrados)
+    const openJuly = await sbx11_serviceMod.handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+      { store, quotes: quoteProvider, events: eventsProvider, now: () => '2026-07-15T10:00:00.000Z' },
+    );
+    assert.equal(openJuly.status, 200);
+    const body = openJuly.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    assert.equal(body.accrual.appliedCount, 3); // custody Q1 (3 €) + dividend jun (81 € netos) + custody Q2 (20,04 €)
+    assert.equal(body.accrual.deferredCustody, 0);
+
+    const q1 = body.operations.find((op) => op.idempotencyKey === 'custody:2026-Q1')!;
+    const q2 = body.operations.find((op) => op.idempotencyKey === 'custody:2026-Q2')!;
+    assert.equal(q1.amount, 3);
+    assert.equal(q2.amount, 20.04);
+    assert.equal(body.state.cash, 60.96); // 81,00 - 20,04
+  });
+});

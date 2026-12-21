@@ -437,3 +437,38 @@ export interface CampaignLevelProgress<TId extends string = CampaignHistoryLevel
   /** `true` si el usuario ya obtuvo al menos 1 estrella en este nivel. */
   completed: boolean;
 }
+
+// ─── Devengo al abrir y eventos corporativos (SBX-11) ────────────────────────
+
+/** Split o contrasplit reportado por Yahoo Finance (`numerator / denominator !== 1`). */
+export interface CorporateSplitEvent {
+  /** Fecha efectiva del split en ISO 8601 UTC. */
+  date: IsoDateTime;
+  numerator: number;
+  denominator: number;
+  /** Factor multiplicador de participaciones (`numerator / denominator`, p. ej. `4` en `4:1`). */
+  ratio: number;
+  /** Relación legible reportada por el mercado (p. ej. `"4:1"` o `"1:5"`). */
+  splitRatio: string;
+}
+
+/**
+ * Aviso y factor de ajuste de valoración para una posición abierta con lotes adquiridos antes de
+ * uno o varios splits. Como `sandbox_operations` es inmutable en base de datos, las participaciones
+ * originales del libro no se reescriben; la valoración multiplica cada lote afectado por su factor
+ * acumulado y expone esta marca para que la interfaz (SBX-13) lo muestre explícitamente.
+ */
+export interface SplitWarning {
+  ticker: string;
+  /** Participaciones registradas en los lotes inmutables del libro (`LedgerState`). */
+  recordedShares: Shares;
+  /** Participaciones equivalentes tras aplicar los splits posteriores a cada lote abierto. */
+  adjustedShares: Shares;
+  /** Factor efectivo agregado sobre la posición abierta (`adjustedShares / recordedShares`). */
+  factor: number;
+  /** Splits posteriores a algún lote abierto del ETF, en orden cronológico. */
+  splits: CorporateSplitEvent[];
+  /** Mensaje explicativo en español (hecho objetivo, sin recomendación). */
+  message: string;
+}
+
