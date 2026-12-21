@@ -1645,7 +1645,6 @@ const { handleSandboxRequest } = serviceModule;
 const sandboxApiModule = await import('../../api/sandbox.ts');
 const { createSandboxHandler } = sandboxApiModule;
 
-const catalogModule = await import('../../src/data/sandboxCatalog.ts');
 const { getSandboxEtf } = catalogModule;
 
 /**
