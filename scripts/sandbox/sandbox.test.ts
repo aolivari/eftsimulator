@@ -443,3 +443,242 @@ describe('SBX-03 · Motor del libro: comprar, vender y saldo', () => {
     });
   });
 });
+
+// ─── SBX-05 · Impuestos estimados ────────────────────────────────────────────
+
+const taxes = await import('../../src/engine/sandbox/taxes.ts');
+const { estimateTaxes, netValueAfterTaxes, savingsTax, taxYear, SAVINGS_TAX_BRACKETS } = taxes;
+
+describe('SBX-05 · Impuestos estimados sobre plusvalías (FIFO)', () => {
+  const D1 = '2026-01-10T10:00:00.000Z';
+  const D2 = '2026-03-10T10:00:00.000Z';
+  const D3 = '2026-06-10T10:00:00.000Z';
+  const D4 = '2026-09-10T10:00:00.000Z';
+  const NEXT_YEAR = '2027-02-10T10:00:00.000Z';
+  const at = <T extends LedgerOperation>(op: T, executedAt: string): T => ({ ...op, executedAt });
+
+  function custody(amount: number, executedAt: string): LedgerOperation {
+    const id = nextId();
+    return { id, portfolioId: 'p1', executedAt, idempotencyKey: id, type: 'custody', amount };
+  }
+
+  function estimate(ops: LedgerOperation[]) {
+    const result = estimateTaxes(ops);
+    if (!result.ok) assert.fail(`No debería rechazarse: ${result.reason}`);
+    return result.estimate;
+  }
+
+  describe('Escala del ahorro', () => {
+    it('los tramos son 19/21/23/27/30 % con límites en 6.000, 50.000, 200.000 y 300.000 €', () => {
+      assert.deepEqual(
+        SAVINGS_TAX_BRACKETS.map((b) => [b.upTo, b.rate]),
+        [[6000, 0.19], [50000, 0.21], [200000, 0.23], [300000, 0.27], [Infinity, 0.3]],
+      );
+    });
+
+    it('la cuota acumulada coincide con la tabla de la AEAT en cada cambio de tramo', () => {
+      assert.equal(savingsTax(0), 0);
+      assert.equal(savingsTax(-100), 0);
+      assert.equal(savingsTax(1000), 190);
+      assert.equal(savingsTax(6000), 1140);
+      assert.equal(savingsTax(6001), 1140.21);
+      assert.equal(savingsTax(50000), 10380);
+      assert.equal(savingsTax(200000), 44880);
+      assert.equal(savingsTax(300000), 71880);
+      assert.equal(savingsTax(400000), 101880);
+    });
+  });
+
+  describe('Lotes FIFO', () => {
+    it('compras a distinto precio y venta parcial: consume primero el lote antiguo con su comisión', () => {
+      const b1 = at(buy('VWCE', 10, 100, 2), D1);
+      const b2 = at(buy('VWCE', 10, 150, 3), D2);
+      const s = at(sell('VWCE', 15, 200, 1), D3);
+      const e = estimate([at(deposit(10000), D1), b1, b2, s]);
+
+      assert.equal(e.realized.length, 1);
+      const r = e.realized[0];
+      assert.equal(r.transmissionValue, 2999); // 3.000 − 1 de comisión de venta
+      // Lote 1 entero (1.000 + 2) y 5 de 10 del lote 2 (750 + 1,50 de comisión proporcional).
+      assert.deepEqual(
+        r.lots.map((l) => [l.buyOperationId, l.shares, l.acquisitionCost]),
+        [[b1.id, 10, 1002], [b2.id, 5, 751.5]],
+      );
+      assert.equal(r.acquisitionCost, 1753.5);
+      assert.equal(r.gain, 1245.5);
+      assert.equal(r.year, 2026);
+      assert.equal(e.years[0].taxableBase, 1245.5);
+      assert.equal(e.years[0].tax, 236.65); // 19 % de 1.245,50 = 236,645 → 236,65
+      assert.equal(e.provision, 236.65);
+    });
+
+    it('una segunda venta parte del lote que quedó a medias', () => {
+      const e = estimate([
+        at(deposit(10000), D1),
+        at(buy('VWCE', 10, 100, 2), D1),
+        at(buy('VWCE', 10, 150, 3), D2),
+        at(sell('VWCE', 15, 200, 1), D3),
+        at(sell('VWCE', 5, 140, 0), D4),
+      ]);
+      const second = e.realized[1];
+      assert.equal(second.acquisitionCost, 751.5); // 5 × 150 + 1,50 que quedaban de comisión
+      assert.equal(second.gain, -51.5);
+      assert.equal(e.years[0].gains, 1245.5);
+      assert.equal(e.years[0].losses, 51.5);
+      assert.equal(e.years[0].netGains, 1194);
+    });
+
+    it('cada ETF lleva sus propios lotes', () => {
+      const e = estimate([
+        at(deposit(5000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        at(buy('SXR8', 10, 300), D2),
+        at(sell('SXR8', 10, 310), D3),
+      ]);
+      assert.equal(e.realized[0].acquisitionCost, 3000);
+      assert.equal(e.realized[0].gain, 100);
+    });
+  });
+
+  describe('Compensación de pérdidas', () => {
+    it('las pérdidas compensan las ganancias del mismo año natural', () => {
+      const e = estimate([
+        at(deposit(5000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        at(buy('SXR8', 10, 100), D1),
+        at(sell('VWCE', 10, 150), D2), // +500
+        at(sell('SXR8', 10, 80), D3), // −200
+      ]);
+      assert.equal(e.years.length, 1);
+      assert.equal(e.years[0].netGains, 300);
+      assert.equal(e.years[0].taxableBase, 300);
+      assert.equal(e.years[0].tax, 57);
+      assert.equal(e.years[0].uncompensatedLosses, 0);
+    });
+
+    it('una pérdida de otro año no compensa (la estimación no la arrastra)', () => {
+      const e = estimate([
+        at(deposit(5000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        at(buy('SXR8', 10, 100), D1),
+        at(sell('VWCE', 10, 150), D2), // +500 en 2026
+        at(sell('SXR8', 10, 80), NEXT_YEAR), // −200 en 2027
+      ]);
+      assert.deepEqual(e.years.map((y) => y.year), [2026, 2027]);
+      assert.equal(e.years[0].tax, 95);
+      assert.equal(e.years[1].tax, 0);
+      assert.equal(e.years[1].netGains, -200);
+      assert.equal(e.years[1].uncompensatedLosses, 200);
+      assert.equal(e.provision, 95);
+    });
+
+    it('el saldo negativo compensa dividendos hasta el 25 %', () => {
+      const e = estimate([
+        at(deposit(20000), D1),
+        at(buy('VWRL', 100, 100), D1),
+        at(dividend('VWRL', 1000, 0), D2),
+        at(sell('VWRL', 50, 90), D3), // −500
+      ]);
+      const y = e.years[0];
+      assert.equal(y.capitalIncome, 1000);
+      assert.equal(y.lossesOffsetAgainstIncome, 250);
+      assert.equal(y.uncompensatedLosses, 250);
+      assert.equal(y.taxableBase, 750);
+      assert.equal(y.tax, 142.5);
+    });
+  });
+
+  describe('Dividendos, retenciones y custodia', () => {
+    it('la retención del 19 % cubre la cuota de un dividendo y no queda provisión', () => {
+      const e = estimate([at(deposit(2000), D1), at(buy('VWRL', 100, 10), D1), at(dividend('VWRL', 100), D2)]);
+      const y = e.years[0];
+      assert.equal(y.dividendsGross, 100);
+      assert.equal(y.tax, 19);
+      assert.equal(y.withholdings, 19);
+      assert.equal(y.provision, 0);
+      assert.equal(e.provision, 0);
+    });
+
+    it('la custodia se deduce de los dividendos y el exceso de retención no suma al valor neto', () => {
+      const e = estimate([
+        at(deposit(2000), D1),
+        at(buy('VWRL', 100, 10), D1),
+        at(dividend('VWRL', 100), D2),
+        custody(30, D3),
+      ]);
+      const y = e.years[0];
+      assert.equal(y.custodyDeducted, 30);
+      assert.equal(y.capitalIncome, 70);
+      assert.equal(y.tax, 13.3);
+      assert.equal(y.provision, 0);
+      assert.equal(y.excessWithholdings, 5.7);
+    });
+
+    it('la custodia sin dividendos no reduce las ganancias', () => {
+      const e = estimate([
+        at(deposit(2000), D1),
+        at(buy('VWCE', 10, 100), D1),
+        custody(10, D2),
+        at(sell('VWCE', 10, 110), D3),
+      ]);
+      assert.equal(e.years[0].custodyDeducted, 0);
+      assert.equal(e.years[0].taxableBase, 100);
+    });
+  });
+
+  describe('Cambio de tramo', () => {
+    it('una ganancia de 10.000 € tributa 6.000 al 19 % y 4.000 al 21 %', () => {
+      const e = estimate([at(deposit(100000), D1), at(buy('VWCE', 100, 100), D1), at(sell('VWCE', 100, 200), D2)]);
+      assert.equal(e.years[0].taxableBase, 10000);
+      assert.equal(e.years[0].tax, 1140 + 840);
+    });
+
+    it('ganancias y dividendos suman en la misma base y cruzan el tramo juntos', () => {
+      const e = estimate([
+        at(deposit(100000), D1),
+        at(buy('VWRL', 1000, 50), D1),
+        at(dividend('VWRL', 1000), D2), // retención 190
+        at(sell('VWRL', 500, 60), D3), // +5.000
+      ]);
+      const y = e.years[0];
+      assert.equal(y.taxableBase, 6000);
+      assert.equal(y.tax, 1140);
+      assert.equal(y.provision, 950);
+      const e2 = estimate([
+        at(deposit(100000), D1),
+        at(buy('VWRL', 1000, 50), D1),
+        at(dividend('VWRL', 1000), D2),
+        at(sell('VWRL', 500, 62), D3), // +6.000
+      ]);
+      assert.equal(e2.years[0].tax, 1140 + 210); // los últimos 1.000 € ya van al 21 %
+    });
+  });
+
+  describe('Provisión y año natural', () => {
+    it('resta del valor neto y no toca el efectivo', () => {
+      const ops = [at(deposit(10000), D1), at(buy('VWCE', 10, 100), D1), at(sell('VWCE', 10, 200), D2)];
+      const state = derive(ops);
+      const e = estimate(ops);
+      assert.equal(state.cash, 11000); // el efectivo no descuenta impuestos
+      assert.equal(e.provision, 190);
+      const { totalValue } = valuePositions(state, {});
+      assert.equal(netValueAfterTaxes(totalValue, e), 10810);
+    });
+
+    it('el año se decide en hora de Madrid', () => {
+      assert.equal(taxYear('2026-12-31T22:59:59.000Z'), 2026);
+      assert.equal(taxYear('2026-12-31T23:00:00.000Z'), 2027);
+      assert.throws(() => taxYear('no es una fecha'));
+    });
+
+    it('sin ventas ni dividendos no hay años ni provisión', () => {
+      const e = estimate([at(deposit(1000), D1), at(buy('VWCE', 1, 100), D1)]);
+      assert.deepEqual(e.years, []);
+      assert.equal(e.provision, 0);
+    });
+
+    it('un libro inválido devuelve el mismo rechazo que el motor', () => {
+      expectReject(estimateTaxes([at(deposit(100), D1), at(sell('VWCE', 1, 100), D2)]), 'insufficient_shares');
+    });
+  });
+});
