@@ -1103,3 +1103,492 @@ describe('SBX-08 · Métricas de la cartera', () => {
     });
   });
 });
+
+
+// ─── SBX-20 · Niveles y puntuación de la campaña ─────────────────────────────
+
+const fsPromises = await import('node:fs/promises');
+const pathMod = await import('node:path');
+const urlMod = await import('node:url');
+
+const sandboxTypes = await import('../../src/types/sandbox.ts');
+const {
+  CAMPAIGN_HISTORY_LEVEL_IDS,
+  CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION,
+  CAMPAIGN_INITIAL_CAPITAL,
+} = sandboxTypes;
+
+const scoring = await import('../../src/engine/sandbox/scoring.ts');
+const {
+  CAMPAIGN_ASSET_LABELS,
+  bestStarsByLevel,
+  buildCampaignProgress,
+  evaluateCampaignScore,
+  isCampaignLevelUnlocked,
+  nextUnlockedCampaignLevel,
+  scoreCampaignPortfolio,
+  totalCampaignStars,
+} = scoring;
+
+const campaignLevels = await import('../../api/_campaign/levels.ts');
+const {
+  CAMPAIGN_HISTORY_LEVELS,
+  countInclusiveMonths,
+  getCampaignHistoryLevel,
+  isCampaignHistoryLevelId,
+  listPublicCampaignHistoryLevels,
+  toPublicCampaignLevel,
+} = campaignLevels;
+
+interface SeriesJsonSnapshot {
+  meses: string[];
+  cambioEurUsd: Array<number | null>;
+  series: Record<
+    string,
+    {
+      ticker: string;
+      preciosEur: Array<number | null>;
+    }
+  >;
+}
+
+const testDir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+const seriesJsonPath = pathMod.resolve(testDir, '../../api/_campaign/series.json');
+const campaignSeries = JSON.parse(await fsPromises.readFile(seriesJsonPath, 'utf8')) as SeriesJsonSnapshot;
+
+describe('SBX-20 · Niveles y puntuación de la campaña', () => {
+  describe('Integridad de los 5 niveles frente a api/_campaign/series.json', () => {
+    it('define exactamente los 5 niveles históricos en orden (2008, 2011, 2013-2017, 2020 y 2022)', () => {
+      assert.deepEqual(
+        CAMPAIGN_HISTORY_LEVELS.map((l) => l.id),
+        [...CAMPAIGN_HISTORY_LEVEL_IDS],
+      );
+      assert.deepEqual(
+        CAMPAIGN_HISTORY_LEVELS.map((l) => l.order),
+        [1, 2, 3, 4, 5],
+      );
+      for (const id of CAMPAIGN_HISTORY_LEVEL_IDS) {
+        assert.equal(isCampaignHistoryLevelId(id), true);
+        assert.equal(getCampaignHistoryLevel(id)?.id, id);
+      }
+      assert.equal(isCampaignHistoryLevelId('1999'), false);
+      assert.equal(getCampaignHistoryLevel('1999'), undefined);
+    });
+
+    it('impone capital inicial obligatorio de 10.000 € y aportación mensual de 300 € en todos los niveles', () => {
+      assert.equal(CAMPAIGN_INITIAL_CAPITAL, 10_000);
+      assert.equal(CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION, 300);
+      for (const level of CAMPAIGN_HISTORY_LEVELS) {
+        assert.equal(level.initialCapital, 10_000, `Nivel ${level.id}: capital inicial debe ser 10.000 €`);
+        assert.equal(level.monthlyContribution, 300, `Nivel ${level.id}: aportación mensual debe ser 300 €`);
+        assert.equal(level.kind, 'history');
+        assert.equal(level.durationDays, null);
+        assert.ok(level.maxDrawdownLimit > 0 && level.maxDrawdownLimit < 1, `Nivel ${level.id}: límite de caída inválido`);
+      }
+    });
+
+    it('ninguno de los 5 niveles tiene un solo null en series.json para sus clases de activo ni cambio EUR/USD', () => {
+      for (const level of CAMPAIGN_HISTORY_LEVELS) {
+        const startIdx = campaignSeries.meses.indexOf(level.startMonth);
+        const endIdx = campaignSeries.meses.indexOf(level.endMonth);
+        assert.ok(startIdx >= 0, `Nivel ${level.id}: startMonth ${level.startMonth} no existe en series.json`);
+        assert.ok(endIdx >= 0, `Nivel ${level.id}: endMonth ${level.endMonth} no existe en series.json`);
+        assert.ok(startIdx < endIdx, `Nivel ${level.id}: startMonth debe ser anterior a endMonth`);
+
+        const expectedMonths = countInclusiveMonths(level.startMonth, level.endMonth);
+        assert.equal(level.durationMonths, expectedMonths);
+        assert.equal(endIdx - startIdx + 1, expectedMonths, `Nivel ${level.id}: meses no consecutivos en series.json`);
+
+        for (let idx = startIdx; idx <= endIdx; idx++) {
+          const month = campaignSeries.meses[idx];
+          const fx = campaignSeries.cambioEurUsd[idx];
+          assert.ok(typeof fx === 'number' && Number.isFinite(fx) && fx > 0, `FX nulo en ${month}`);
+        }
+
+        assert.ok(level.availableAssets.length >= 2);
+        for (const asset of level.availableAssets) {
+          const serie = campaignSeries.series[asset.assetClass];
+          assert.ok(serie, `Clase ${asset.assetClass} ausente en series.json`);
+          for (let idx = startIdx; idx <= endIdx; idx++) {
+            const month = campaignSeries.meses[idx];
+            const price = serie.preciosEur[idx];
+            assert.ok(
+              typeof price === 'number' && Number.isFinite(price) && price > 0,
+              `Hueco o precio inválido en nivel ${level.id}, clase ${asset.assetClass}, mes ${month}: ${String(price)}`,
+            );
+          }
+        }
+      }
+    });
+
+    it('el nivel 2008 arranca en 2008-03 (primer mes de ACWI sin relleno) y captura otoño de 2008 y suelo de 2009', () => {
+      const level2008 = getCampaignHistoryLevel('2008');
+      assert.ok(level2008);
+      assert.equal(level2008.startMonth, '2008-03');
+      // Verificamos que justo el mes anterior (2008-02) es null en global_equity, justificando el inicio en 2008-03.
+      const prevIdx = campaignSeries.meses.indexOf('2008-02');
+      assert.equal(campaignSeries.series.global_equity.preciosEur[prevIdx], null);
+
+      const startIdx = campaignSeries.meses.indexOf(level2008.startMonth);
+      const endIdx = campaignSeries.meses.indexOf(level2008.endMonth);
+      const sliceMonths = campaignSeries.meses.slice(startIdx, endIdx + 1);
+      assert.ok(sliceMonths.includes('2008-09') && sliceMonths.includes('2008-10'), 'Debe incluir el desplome de Lehman');
+      assert.ok(sliceMonths.includes('2009-02') && sliceMonths.includes('2009-03'), 'Debe incluir el suelo de 2009');
+    });
+
+    it('usa etiquetas anónimas en tipo frase sin emojis ni recomendaciones y oculta fechas/tickers en la vista pública', () => {
+      const expectedLabels = [
+        'Bolsa mundial',
+        'S&P 500',
+        'Tecnología',
+        'Bonos',
+        'Oro',
+        'Bolsa defensiva',
+        'Monetario',
+      ];
+      assert.deepEqual(Object.values(CAMPAIGN_ASSET_LABELS), expectedLabels);
+
+      const emojiRegex = /\p{Extended_Pictographic}/u;
+      const forbiddenAdviceRegex = /\b(compra|comprar|vende|vender|reequilibra|reequilibrar|te conviene)\b/i;
+      const yearLeakRegex = /\b(2007|2008|2009|2010|2011|2012|2013|2014|2015|2016|2017|2020|2021|2022|2023)\b/;
+      const zeroPaddedNumberRegex = /\b0[1-9]\b/;
+
+      const publicLevels = listPublicCampaignHistoryLevels();
+      assert.equal(publicLevels.length, 5);
+
+      CAMPAIGN_HISTORY_LEVELS.forEach((level, idx) => {
+        const pub = toPublicCampaignLevel(level);
+        assert.deepEqual(pub, publicLevels[idx]);
+        assert.equal('startMonth' in pub, false);
+        assert.equal('endMonth' in pub, false);
+        assert.equal('reveal' in pub, false);
+
+        assert.equal(yearLeakRegex.test(pub.publicTitle), false, `Fuga de año en publicTitle: ${pub.publicTitle}`);
+        assert.equal(yearLeakRegex.test(pub.publicDescription), false, `Fuga de año en publicDescription: ${pub.publicDescription}`);
+        assert.equal(zeroPaddedNumberRegex.test(pub.publicTitle), false, `Numeración 01/02 prohibida: ${pub.publicTitle}`);
+
+        for (const text of [
+          pub.publicTitle,
+          pub.publicDescription,
+          level.reveal.historicalTitle,
+          level.reveal.periodLabel,
+          level.reveal.historicalContext,
+          ...pub.availableAssets.flatMap((a) => [a.label, a.description]),
+        ]) {
+          assert.equal(emojiRegex.test(text), false, `Emoji prohibido en: ${text}`);
+          assert.equal(forbiddenAdviceRegex.test(text), false, `Texto directivo prohibido en: ${text}`);
+        }
+
+        // Los instrumentos revelados coinciden con los tickers reales de series.json.
+        for (const inst of level.reveal.revealedInstruments) {
+          assert.equal(inst.proxyTicker, campaignSeries.series[inst.assetClass].ticker);
+        }
+      });
+    });
+
+    it('en cada uno de los 5 niveles existe una asignación válida sobre series.json que alcanza las 3 estrellas', () => {
+      function runDcaOnSeries(
+        startMonth: string,
+        endMonth: string,
+        weights: Partial<Record<string, number>>,
+      ): { operations: LedgerOperation[]; valuations: Array<{ date: string; value: number }> } {
+        const i0 = campaignSeries.meses.indexOf(startMonth);
+        const i1 = campaignSeries.meses.indexOf(endMonth);
+        const ops: LedgerOperation[] = [];
+        const valuations: Array<{ date: string; value: number }> = [];
+        const sharesByClass: Record<string, number> = {};
+
+        for (let i = i0; i <= i1; i++) {
+          const date = `${campaignSeries.meses[i]}-15T12:00:00.000Z`;
+          const contribution = i === i0 ? CAMPAIGN_INITIAL_CAPITAL : CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION;
+          ops.push(depositAt(contribution, date));
+          for (const [ac, weight] of Object.entries(weights)) {
+            if (!weight) continue;
+            const px = campaignSeries.series[ac].preciosEur[i]!;
+            sharesByClass[ac] = (sharesByClass[ac] ?? 0) + (contribution * weight) / px;
+          }
+          let total = 0;
+          for (const [ac, held] of Object.entries(sharesByClass)) {
+            total += held * campaignSeries.series[ac].preciosEur[i]!;
+          }
+          valuations.push({ date, value: roundEur(total) });
+        }
+        return { operations: ops, valuations };
+      }
+
+      const winningAllocations: Record<string, Record<string, number>> = {
+        '2008': { global_equity: 0.6, bonds: 0.4 },
+        '2011': { global_equity: 0.6, bonds: 0.4 },
+        '2013-2017': { global_equity: 1 },
+        '2020': { global_equity: 1 },
+        '2022': { global_equity: 0.5, gold: 0.25, cash: 0.25 },
+      };
+
+      for (const level of CAMPAIGN_HISTORY_LEVELS) {
+        const benchmark = runDcaOnSeries(level.startMonth, level.endMonth, { global_equity: 1 });
+        const benchmarkFinalValue = benchmark.valuations.at(-1)!.value;
+        const candidate = runDcaOnSeries(level.startMonth, level.endMonth, winningAllocations[level.id]);
+
+        const result = scoreCampaignPortfolio({
+          completed: true,
+          operations: candidate.operations,
+          valuations: candidate.valuations,
+          benchmarkFinalValue,
+          maxDrawdownLimit: level.maxDrawdownLimit,
+        });
+        assert.equal(result.stars, 3, `El nivel ${level.id} debe permitir alcanzar 3 estrellas`);
+      }
+    });
+  });
+
+  describe('Desbloqueo secuencial de niveles', () => {
+    it('de inicio solo el nivel 1 (2008) está desbloqueado y los demás permanecen cerrados', () => {
+      const progress = buildCampaignProgress({});
+      assert.deepEqual(
+        progress.map((p) => [p.levelId, p.unlocked, p.bestStars, p.completed]),
+        [
+          ['2008', true, 0, false],
+          ['2011', false, 0, false],
+          ['2013-2017', false, 0, false],
+          ['2020', false, 0, false],
+          ['2022', false, 0, false],
+        ],
+      );
+      assert.equal(isCampaignLevelUnlocked('2008', {}), true);
+      assert.equal(isCampaignLevelUnlocked('2011', {}), false);
+      assert.equal(isCampaignLevelUnlocked('inexistente', {}), false);
+      assert.equal(nextUnlockedCampaignLevel({}), '2008');
+      assert.deepEqual(totalCampaignStars({}), { earned: 0, maxPossible: 15 });
+    });
+
+    it('0 estrellas (partida a medias) no desbloquea el siguiente nivel; 1 estrella o más sí', () => {
+      assert.equal(isCampaignLevelUnlocked('2011', { '2008': 0 }), false);
+      assert.equal(isCampaignLevelUnlocked('2011', { '2008': 1 }), true);
+      assert.equal(isCampaignLevelUnlocked('2013-2017', { '2008': 1 }), false);
+
+      const partial = { '2008': 2 as const, '2011': 1 as const, '2013-2017': 3 as const };
+      assert.equal(isCampaignLevelUnlocked('2020', partial), true);
+      assert.equal(isCampaignLevelUnlocked('2022', partial), false);
+      assert.equal(nextUnlockedCampaignLevel(partial), '2020');
+      assert.deepEqual(totalCampaignStars(partial), { earned: 6, maxPossible: 15 });
+
+      const allDone = { ...partial, '2020': 1 as const, '2022': 2 as const };
+      assert.equal(isCampaignLevelUnlocked('2022', allDone), true);
+      assert.equal(nextUnlockedCampaignLevel(allDone), null);
+      assert.deepEqual(totalCampaignStars(allDone), { earned: 9, maxPossible: 15 });
+    });
+
+    it('no permite saltos en la cadena si un nivel previo no tiene estrellas', () => {
+      const broken = { '2008': 0 as const, '2011': 3 as const };
+      const progress = buildCampaignProgress(broken);
+      assert.equal(progress[0].unlocked, true);
+      assert.equal(progress[1].unlocked, false);
+      assert.equal(progress[2].unlocked, false);
+    });
+
+    it('bestStarsByLevel conserva el mejor resultado aunque se repita un nivel con peor puntuación', () => {
+      const best = bestStarsByLevel([
+        { levelId: '2008', stars: 1 },
+        { levelId: '2008', stars: 3 },
+        { levelId: '2008', stars: 0 },
+        { levelId: '2011', stars: 2 },
+      ]);
+      assert.deepEqual(best, { '2008': 3, '2011': 2 });
+      assert.equal(isCampaignLevelUnlocked('2013-2017', best), true);
+    });
+  });
+
+  describe('Puntuación de 0, 1, 2 y 3 estrellas', () => {
+    it('0 estrellas cuando la partida no se ha terminado, aunque las métricas parciales sean buenas', () => {
+      const res = evaluateCampaignScore({
+        completed: false,
+        userFinalValue: 12_000,
+        benchmarkFinalValue: 11_000,
+        userMaxDrawdown: 0.02,
+        maxDrawdownLimit: 0.2,
+      });
+      assert.equal(res.stars, 0);
+      assert.deepEqual(res.criteria, {
+        completed: false,
+        withinDrawdownLimit: false,
+        beatBenchmark: false,
+      });
+    });
+
+    it('1 estrella al terminar superando la caída máxima del nivel (incluso si bate al plan automático)', () => {
+      const belowBench = evaluateCampaignScore({
+        completed: true,
+        userFinalValue: 14_500,
+        benchmarkFinalValue: 16_000,
+        userMaxDrawdown: 0.35,
+        maxDrawdownLimit: 0.3,
+      });
+      assert.equal(belowBench.stars, 1);
+      assert.deepEqual(belowBench.criteria, {
+        completed: true,
+        withinDrawdownLimit: false,
+        beatBenchmark: false,
+      });
+
+      const recklessBeat = evaluateCampaignScore({
+        completed: true,
+        userFinalValue: 19_000,
+        benchmarkFinalValue: 18_000,
+        userMaxDrawdown: 0.24,
+        maxDrawdownLimit: 0.11,
+      });
+      assert.equal(recklessBeat.stars, 1);
+      assert.deepEqual(recklessBeat.criteria, {
+        completed: true,
+        withinDrawdownLimit: false,
+        beatBenchmark: true,
+      });
+    });
+
+    it('2 estrellas al terminar dentro de la caída máxima pero por debajo del plan automático', () => {
+      const res = evaluateCampaignScore({
+        completed: true,
+        userFinalValue: 15_999.99,
+        benchmarkFinalValue: 16_000,
+        userMaxDrawdown: 1 - 80 / 100, // exactamente 0.2 con aritmética IEEE-754
+        maxDrawdownLimit: 0.2,
+      });
+      assert.equal(res.stars, 2);
+      assert.deepEqual(res.criteria, {
+        completed: true,
+        withinDrawdownLimit: true,
+        beatBenchmark: false,
+      });
+      assert.equal(res.excessValue, -0.01);
+    });
+
+    it('3 estrellas al terminar dentro de la caída máxima e igualar o superar al plan automático', () => {
+      const tie = evaluateCampaignScore({
+        completed: true,
+        userFinalValue: 16_651.01,
+        benchmarkFinalValue: 16_651.01,
+        userMaxDrawdown: 0.154,
+        maxDrawdownLimit: 0.3,
+      });
+      assert.equal(tie.stars, 3);
+      assert.equal(tie.excessValue, 0);
+
+      const ahead = evaluateCampaignScore({
+        completed: true,
+        userFinalValue: 17_397.55,
+        benchmarkFinalValue: 16_651.01,
+        userMaxDrawdown: 0.154,
+        maxDrawdownLimit: 0.3,
+      });
+      assert.equal(ahead.stars, 3);
+      assert.equal(ahead.excessValue, 746.54);
+    });
+
+    it('rechaza valores negativos, no finitos o listas de valoraciones vacías', () => {
+      assert.throws(() =>
+        evaluateCampaignScore({
+          completed: true,
+          userFinalValue: -1,
+          benchmarkFinalValue: 10_000,
+          userMaxDrawdown: 0.1,
+          maxDrawdownLimit: 0.2,
+        }),
+      );
+      assert.throws(() =>
+        evaluateCampaignScore({
+          completed: true,
+          userFinalValue: 10_000,
+          benchmarkFinalValue: 10_000,
+          userMaxDrawdown: Number.NaN,
+          maxDrawdownLimit: 0.2,
+        }),
+      );
+      assert.throws(() =>
+        scoreCampaignPortfolio({
+          completed: true,
+          operations: [depositAt(10_000, '2026-01-01T00:00:00.000Z')],
+          valuations: [],
+          benchmarkFinalValue: 10_000,
+          maxDrawdownLimit: 0.2,
+        }),
+      );
+    });
+  });
+
+  describe('Operar más no suma puntos', () => {
+    it('dos carteras con el mismo resultado final y caída obtienen idénticas estrellas con 1 o con 50 operaciones', () => {
+      const t0 = '2020-01-15T10:00:00.000Z';
+      const t1 = '2020-02-15T10:00:00.000Z';
+      const t2 = '2020-03-15T10:00:00.000Z';
+      const t3 = '2020-04-15T10:00:00.000Z';
+
+      // Cartera pasiva: 1 depósito + 1 sola operación de compra (100 participaciones a 100 €).
+      const passiveOps: LedgerOperation[] = [
+        depositAt(10_000, t0),
+        at(buy('VWCE', 100, 100, 0), t0),
+      ];
+
+      // Cartera hiperactiva: el mismo depósito inicial + 50 operaciones (25 compras + 25 ventas = 50 órdenes,
+      // cerrando con la misma posición final de 100 participaciones).
+      const hyperactiveOps: LedgerOperation[] = [depositAt(10_000, t0)];
+      for (let i = 0; i < 24; i++) {
+        const ts = `2020-01-${String(16 + (i % 12)).padStart(2, '0')}T10:${String(i).padStart(2, '0')}:00.000Z`;
+        hyperactiveOps.push(at(buy('VWCE', 100, 100, 0), ts));
+        hyperactiveOps.push(at(sell('VWCE', 100, 100, 0), ts));
+      }
+      // Operaciones 49 y 50: compra 100, vende 50 y recompra 50 → exactamente 50 operaciones de compra/venta.
+      // (Ajustamos a 24 idas y vueltas = 48 órdenes + compra de 50 + compra de 50 = 50 órdenes exactas).
+      hyperactiveOps.push(at(buy('VWCE', 50, 100, 0), '2020-01-29T10:00:00.000Z'));
+      hyperactiveOps.push(at(buy('VWCE', 50, 100, 0), '2020-01-29T11:00:00.000Z'));
+
+      const tradeCount = (ops: LedgerOperation[]) =>
+        ops.filter((op) => op.type === 'buy' || op.type === 'sell').length;
+      assert.equal(tradeCount(passiveOps), 1);
+      assert.equal(tradeCount(hyperactiveOps), 50);
+
+      // Ambas carteras son válidas en el motor del libro y terminan con idéntica posición y efectivo.
+      const statePassive = derive(passiveOps);
+      const stateHyper = derive(hyperactiveOps);
+      assert.equal(statePassive.cash, stateHyper.cash);
+      assert.equal(statePassive.positions[0].shares, 100);
+      assert.equal(stateHyper.positions[0].shares, 100);
+
+      // Misma evolución de valor a cierre de cada mes (caída del 15 % en t2 y cierre en 11.200 € en t3).
+      const valuations = [
+        { date: t0, value: 10_000 },
+        { date: t1, value: 9_500 },
+        { date: t2, value: 8_500 },
+        { date: t3, value: 11_200 },
+      ];
+
+      for (const benchmarkFinalValue of [11_000, 11_500]) {
+        const passiveScore = scoreCampaignPortfolio({
+          completed: true,
+          operations: passiveOps,
+          valuations,
+          benchmarkFinalValue,
+          maxDrawdownLimit: 0.2,
+        });
+        const hyperScore = scoreCampaignPortfolio({
+          completed: true,
+          operations: hyperactiveOps,
+          valuations,
+          benchmarkFinalValue,
+          maxDrawdownLimit: 0.2,
+        });
+        assert.deepEqual(hyperScore, passiveScore);
+      }
+    });
+  });
+
+  describe('countInclusiveMonths', () => {
+    it('cuenta meses inclusivos y rechaza formatos o rangos invertidos', () => {
+      assert.equal(countInclusiveMonths('2008-03', '2009-12'), 22);
+      assert.equal(countInclusiveMonths('2013-01', '2017-12'), 60);
+      assert.equal(countInclusiveMonths('2022-06', '2022-06'), 1);
+      assert.throws(() => countInclusiveMonths('2022-06', '2022-05'));
+      assert.throws(() => countInclusiveMonths('2022-13', '2023-01'));
+      assert.throws(() => countInclusiveMonths('2022/01', '2022/12'));
+    });
+  });
+});

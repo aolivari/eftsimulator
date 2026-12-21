@@ -253,3 +253,187 @@ export interface TaxEstimate {
   /** Provisión total: suma de `provision` de cada año. Resta del valor neto, no del efectivo. */
   provision: EUR;
 }
+
+
+// ─── Campaña: niveles y puntuación (SBX-20) ──────────────────────────────────
+// Contratos compartidos entre la máquina del tiempo (SBX-20..24) y los retos en vivo (SBX-25..26).
+// Los datos secretos de cada nivel histórico (fechas reales, nombre de la crisis e instrumentos
+// subyacentes) viven solo en `api/_campaign/levels.ts` y únicamente se envían al cliente cuando la
+// partida ha terminado (`status === 'finished'`).
+
+/** Capital inicial ficticio obligatorio en todos los niveles y retos de la campaña (10.000 €). */
+export const CAMPAIGN_INITIAL_CAPITAL: EUR = 10_000;
+
+/** Aportación mensual ficticia obligatoria en los niveles históricos de la máquina del tiempo (300 €). */
+export const CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION: EUR = 300;
+
+/** Aportación mensual ficticia por defecto en los retos en vivo (0 €: capital único de 10.000 €). */
+export const CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION: EUR = 0;
+
+/** Identificadores canónicos de los 5 niveles históricos, en su orden de desbloqueo. */
+export const CAMPAIGN_HISTORY_LEVEL_IDS = ['2008', '2011', '2013-2017', '2020', '2022'] as const;
+
+export type CampaignHistoryLevelId = (typeof CAMPAIGN_HISTORY_LEVEL_IDS)[number];
+
+/** Identificadores reservados para los 3 retos en vivo (SBX-25: 2 semanas, 1 mes y 3 meses). */
+export const CAMPAIGN_LIVE_CHALLENGE_IDS = ['live_2w', 'live_1m', 'live_3m'] as const;
+
+export type CampaignLiveChallengeId = (typeof CAMPAIGN_LIVE_CHALLENGE_IDS)[number];
+
+/** Identificador de cualquier nivel o reto de la campaña. */
+export type CampaignLevelId = CampaignHistoryLevelId | CampaignLiveChallengeId;
+
+/** Modalidad dentro de la campaña: máquina del tiempo (`history`) o reto con precios actuales (`live`). */
+export type CampaignLevelKind = 'history' | 'live';
+
+/** Puntuación de un nivel o reto: 0 si no se ha terminado; 1, 2 o 3 estrellas al completarlo. */
+export type CampaignStars = 0 | 1 | 2 | 3;
+
+/** Clase de activo disponible durante una partida de campaña con etiqueta anónima educativa. */
+export interface CampaignAssetOption {
+  assetClass: AssetClass;
+  /** Etiqueta en tipo frase mostrada durante la partida (p. ej. "Bolsa mundial"). Sin emoji ni fechas. */
+  label: string;
+  /** Descripción breve y neutral en tipo frase, sin recomendaciones ni pistas del periodo histórico. */
+  description: string;
+}
+
+/**
+ * Metadatos públicos de un nivel o reto de campaña.
+ * Seguros para mostrar en el mapa de niveles y durante la partida activa: no incluyen fechas reales,
+ * nombre histórico del episodio ni tickers de referencia.
+ */
+export interface CampaignLevelPublicMeta {
+  id: CampaignLevelId;
+  kind: CampaignLevelKind;
+  /** Posición en la secuencia de desbloqueo (1..5 en la máquina del tiempo). */
+  order: number;
+  /** Título neutro en tipo frase visible antes de terminar (p. ej. "Nivel 1"). Sin numeración "01". */
+  publicTitle: string;
+  /** Resumen objetivo de las condiciones del escenario sin revelar época ni dirección del mercado. */
+  publicDescription: string;
+  /** Capital inicial ficticio obligatorio en EUR (10.000 €). */
+  initialCapital: EUR;
+  /** Aportación mensual ficticia obligatoria en EUR (300 € en historia; 0 € en retos en vivo). */
+  monthlyContribution: EUR;
+  /** Duración en meses cerrados en la máquina del tiempo; `null` cuando el reto se mide en días. */
+  durationMonths: number | null;
+  /** Duración en días naturales en los retos en vivo (SBX-25); `null` en la máquina del tiempo. */
+  durationDays: number | null;
+  /** Caída máxima permitida sobre la serie TWR para obtener la 2.ª estrella (fracción positiva: 0.30 = 30 %). */
+  maxDrawdownLimit: number;
+  /** Mínimo de clases de activo distintas exigidas, si aplica (p. ej. 3 en el reto de 2 semanas de SBX-25). */
+  minAssetClasses?: number;
+  /** Clases de activo disponibles para operar en el escenario. */
+  availableAssets: readonly CampaignAssetOption[];
+}
+
+/** Instrumento histórico real detrás de una clase de activo anónima, revelado solo al terminar. */
+export interface CampaignRevealedInstrument {
+  assetClass: AssetClass;
+  /** Etiqueta anónima mostrada durante la partida (p. ej. "Bolsa mundial"). */
+  label: string;
+  /** Símbolo del ETF de referencia usado en `api/_campaign/series.json` (p. ej. "ACWI", "AGG"). */
+  proxyTicker: string;
+  /** Nombre descriptivo del instrumento real convertido a EUR. */
+  instrumentName: string;
+}
+
+/**
+ * Información histórica real de un nivel de la máquina del tiempo.
+ * Vive únicamente en el servidor y SOLO se entrega al cliente al finalizar la partida.
+ */
+export interface CampaignLevelRevealMeta {
+  /** Primer mes real del escenario (`YYYY-MM`, p. ej. `2008-03`). */
+  startMonth: string;
+  /** Último mes real del escenario (`YYYY-MM`, p. ej. `2009-12`). */
+  endMonth: string;
+  /** Periodo legible en tipo frase (p. ej. "Marzo de 2008 a diciembre de 2009"). */
+  periodLabel: string;
+  /** Título histórico del episodio en tipo frase (p. ej. "Crisis financiera global"). */
+  historicalTitle: string;
+  /** Contexto educativo basado en hechos ocurridos en el periodo, sin recomendaciones ni juicios. */
+  historicalContext: string;
+  /** Correspondencia entre las etiquetas anónimas jugadas y las series reales en EUR. */
+  revealedInstruments: readonly CampaignRevealedInstrument[];
+}
+
+/** Definición completa en servidor de un nivel histórico de la máquina del tiempo. */
+export interface CampaignHistoryLevelDefinition extends CampaignLevelPublicMeta {
+  id: CampaignHistoryLevelId;
+  kind: 'history';
+  durationMonths: number;
+  durationDays: null;
+  /** Primer mes incluido en `api/_campaign/series.json` (`YYYY-MM`). */
+  startMonth: string;
+  /** Último mes incluido en `api/_campaign/series.json` (`YYYY-MM`). */
+  endMonth: string;
+  /** Datos históricos reservados hasta el cierre de la partida. */
+  reveal: CampaignLevelRevealMeta;
+}
+
+/** Desglose de criterios individuales evaluados al puntuar un nivel o reto. */
+export interface CampaignScoreCriteria {
+  /** El jugador completó todos los meses o llegó a la fecha de cierre del reto. */
+  completed: boolean;
+  /** La caída máxima TWR no superó `maxDrawdownLimit` (exige haber terminado). */
+  withinDrawdownLimit: boolean;
+  /** El valor final de la cartera igualó o superó al del plan automático (exige haber terminado). */
+  beatBenchmark: boolean;
+}
+
+/** Entrada pura para evaluar las estrellas de un nivel histórico o reto en vivo. */
+export interface CampaignScoreInput {
+  /** `true` únicamente cuando la partida ha llegado a su mes o fecha final. */
+  completed: boolean;
+  /** Valor total final de la cartera del usuario en EUR (efectivo + posiciones a mercado). */
+  userFinalValue: EUR;
+  /** Valor total final del plan automático de referencia en EUR con idénticos ingresos y fechas. */
+  benchmarkFinalValue: EUR;
+  /** Profundidad de la caída máxima sobre la serie TWR del usuario (fracción positiva: 0.25 = −25 %). */
+  userMaxDrawdown: number;
+  /** Límite de caída máxima del nivel o reto (fracción positiva: 0.30 = 30 %). */
+  maxDrawdownLimit: number;
+}
+
+/**
+ * Resultado de puntuar una partida de campaña.
+ *
+ * Regla de estrellas (progresiva/acumulativa, idéntica en historia y retos en vivo):
+ *  - `0`: partida no terminada (`!completed`).
+ *  - `1`: partida terminada (`completed`), pero `userMaxDrawdown > maxDrawdownLimit`.
+ *  - `2`: partida terminada y `userMaxDrawdown <= maxDrawdownLimit`, pero `userFinalValue < benchmarkFinalValue`.
+ *  - `3`: partida terminada, `userMaxDrawdown <= maxDrawdownLimit` y `userFinalValue >= benchmarkFinalValue`.
+ *
+ * El número de operaciones realizadas no suma ni resta puntos.
+ */
+export interface CampaignScoreResult {
+  stars: CampaignStars;
+  criteria: CampaignScoreCriteria;
+  userMaxDrawdown: number;
+  maxDrawdownLimit: number;
+  /** Margen respecto al límite de caída (`maxDrawdownLimit - userMaxDrawdown`; >= 0 si cumple). */
+  drawdownMargin: number;
+  userFinalValue: EUR;
+  benchmarkFinalValue: EUR;
+  /** Diferencia en EUR frente al plan automático (`userFinalValue - benchmarkFinalValue`). */
+  excessValue: EUR;
+}
+
+/** Resumen mínimo de un intento de campaña para calcular mejores puntuaciones y desbloqueos. */
+export interface CampaignAttemptSummary {
+  levelId: string;
+  stars: CampaignStars;
+}
+
+/** Estado de desbloqueo y mejor puntuación de un nivel en la progresión del jugador. */
+export interface CampaignLevelProgress<TId extends string = CampaignHistoryLevelId> {
+  levelId: TId;
+  order: number;
+  /** `true` en el nivel 1 de inicio, y en el nivel N+1 si todos los niveles 1..N tienen al menos 1 estrella. */
+  unlocked: boolean;
+  /** Mejor puntuación histórica del usuario en este nivel (`0..3`). */
+  bestStars: CampaignStars;
+  /** `true` si el usuario ya obtuvo al menos 1 estrella en este nivel. */
+  completed: boolean;
+}
