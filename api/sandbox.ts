@@ -1,5 +1,8 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createYahooQuoteProvider } from './_sandbox/quotes.js';
+import {
+  createYahooCorporateEventsProvider,
+  createYahooQuoteProvider,
+} from './_sandbox/quotes.js';
 import { handleSandboxRequest } from './_sandbox/service.js';
 import type { SandboxApiErrorBody, SandboxServiceDeps } from './_sandbox/service.js';
 import { createSupabaseSandboxStore } from './_sandbox/store.js';
@@ -86,6 +89,7 @@ function resolveDefaultDeps(): SandboxServiceDeps {
   return {
     store,
     quotes: createYahooQuoteProvider(),
+    events: createYahooCorporateEventsProvider(),
   };
 }
 
