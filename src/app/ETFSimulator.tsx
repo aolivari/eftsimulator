@@ -1,13 +1,18 @@
 import { useState, useMemo } from 'react';
 import {
+  ArrowRight,
   BarChart3,
   Briefcase,
   CheckCircle2,
+  Flag,
   Gauge,
   Layers,
+  LayoutGrid,
+  LogIn,
   Newspaper,
   ShieldAlert,
   Table2,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -25,9 +30,18 @@ import {
   LATE_CRASH_PLAN_ID,
 } from '../engine/cycleSimulator';
 import { getDefault10YearTimelinePlan } from '../data/multiYearTimelinePresets';
-import { Tabs, useDebouncedValue, type TabsBottomBarItem } from '../shared/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  Tabs,
+  ViewTemplate,
+  useDebouncedValue,
+  type TabsBottomBarItem,
+} from '../shared/ui';
 import { formatCurrency, NUMBER_LOCALE } from '../shared/utils';
-import { AccountBar } from '../features/cuentas';
+import { AccountBar, useAuth } from '../features/cuentas';
+import { SandboxView } from '../features/sandbox';
 import { EmptyPlanGuide, MonteCarloPanel, SimulacionView } from '../features/simulacion';
 import { CarteraView, type FamousPortfolioModel } from '../features/cartera';
 import { CiclosView, CycleTimelineModal } from '../features/ciclos';
@@ -49,19 +63,116 @@ const DEFAULT_PARAMS: SimulationParams = {
 // Pausa sin cambios antes de recalcular todo (sliders, inputs numéricos y pesos de cartera)
 const RECALC_DELAY_MS = 600;
 
-// Pestañas de la barra inferior móvil (mismos valores que Tabs.Trigger en escritorio)
-type TabId = 'overview' | 'allocation' | 'cycles' | 'annual' | 'brokers' | 'news' | 'cases';
+// Pestañas principales: Sandbox y Campaña delante; calculadora como herramientas sin registro
+type TabId =
+  | 'sandbox'
+  | 'campana'
+  | 'overview'
+  | 'allocation'
+  | 'cycles'
+  | 'annual'
+  | 'brokers'
+  | 'news'
+  | 'cases';
 
-// Pestañas de la barra inferior móvil, en el mismo orden funcional que la barra lateral
-const MOBILE_TABS: TabsBottomBarItem[] = [
-  { value: 'overview', label: 'Resumen', icon: <BarChart3 className="w-5 h-5 tab-icon tab-icon--grow" /> },
-  { value: 'allocation', label: 'Cartera', icon: <Layers className="w-5 h-5 tab-icon tab-icon--slide" /> },
-  { value: 'annual', label: 'Por años', icon: <Table2 className="w-5 h-5 tab-icon tab-icon--twinkle" /> },
-  { value: 'cycles', label: 'Riesgo', icon: <ShieldAlert className="w-5 h-5 tab-icon tab-icon--pop" /> },
-  { value: 'brokers', label: 'Brókers', icon: <Gauge className="w-5 h-5 tab-icon tab-icon--swing" /> },
-  { value: 'news', label: 'Noticias', icon: <Newspaper className="w-5 h-5 tab-icon tab-icon--flip" /> },
-  { value: 'cases', label: 'Casos', icon: <Briefcase className="w-5 h-5 tab-icon tab-icon--pop" /> },
+// Herramientas secundarias de la calculadora accesibles desde el menú "Más" en móvil
+const MORE_MOBILE_TABS: { value: TabId; label: string; icon: React.ReactNode }[] = [
+  { value: 'annual', label: 'Año a año', icon: <Table2 className="h-4 w-4" strokeWidth={1.75} /> },
+  { value: 'cycles', label: 'Riesgo y crisis', icon: <ShieldAlert className="h-4 w-4" strokeWidth={1.75} /> },
+  { value: 'brokers', label: 'Brókers', icon: <Gauge className="h-4 w-4" strokeWidth={1.75} /> },
+  { value: 'news', label: 'Noticias', icon: <Newspaper className="h-4 w-4" strokeWidth={1.75} /> },
+  { value: 'cases', label: 'Casos y valor', icon: <Briefcase className="h-4 w-4" strokeWidth={1.75} /> },
 ];
+
+// Vista educativa provisional de Campaña hasta que SBX-22 monte <CampanaView />
+function CampanaPlaceholderPanel({
+  showAuthAction,
+  onOpenAuth,
+  onOpenSandbox,
+  onOpenCalculator,
+}: {
+  showAuthAction: boolean;
+  onOpenAuth: () => void;
+  onOpenSandbox: () => void;
+  onOpenCalculator: () => void;
+}) {
+  return (
+    <ViewTemplate.Root id="campana-view">
+      <ViewTemplate.Header
+        title="Campaña en solitario"
+        description="Simulador con precios de mercado y dinero ficticio por niveles: crisis históricas con fechas ocultas y retos temporales en vivo."
+        badge={<Badge tone="slate">Dinero ficticio</Badge>}
+        actions={
+          showAuthAction ? (
+            <Button type="button" variant="primary" size="sm" onClick={onOpenAuth}>
+              <LogIn className="w-4 h-4" aria-hidden="true" />
+              Iniciar sesión o crear cuenta
+            </Button>
+          ) : undefined
+        }
+      />
+
+      <ViewTemplate.Section id="campana-intro" variant="card">
+        <div className="p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+            <div className="space-y-1 max-w-2xl">
+              <h3 className="text-base font-semibold text-slate-900">
+                Dos modos de práctica en solitario
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Cada nivel parte con un capital ficticio fijo y evalúa el control de caídas y el resultado frente a un plan automático, sin clasificaciones públicas ni recomendaciones.
+              </p>
+            </div>
+            <Badge tone="slate">En preparación</Badge>
+          </div>
+
+          <ViewTemplate.Grid cols={2}>
+            <Card.Root className="bg-slate-50/50">
+              <Card.Body className="p-4 space-y-1.5">
+                <h4 className="text-sm font-semibold text-slate-900">
+                  Máquina del tiempo (crisis pasadas)
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Cinco recorridos históricos con fechas ocultas hasta el final. Partes con 10.000 € y 300 € al mes en dinero ficticio entre 7 clases de activo en euros.
+                </p>
+              </Card.Body>
+            </Card.Root>
+
+            <Card.Root className="bg-slate-50/50">
+              <Card.Body className="p-4 space-y-1.5">
+                <h4 className="text-sm font-semibold text-slate-900">
+                  Retos con precios en vivo
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Partidas temporales con 10.000 € ficticios sobre precios de mercado en euros y un límite de caída máxima definido de antemano.
+                </p>
+              </Card.Body>
+            </Card.Root>
+          </ViewTemplate.Grid>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Contenido exclusivamente educativo con dinero ficticio. No constituye asesoramiento financiero ni indica qué activos elegir.
+          </p>
+        </div>
+
+        <ViewTemplate.Footer className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-slate-600">
+            Requiere cuenta para guardar el progreso de los niveles; las herramientas de cálculo están abiertas sin registro.
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="secondary" size="sm" onClick={onOpenSandbox}>
+              Ir al Sandbox
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </Button>
+            <Button type="button" variant="secondary" size="sm" onClick={onOpenCalculator}>
+              Abrir calculadora sin registro
+            </Button>
+          </div>
+        </ViewTemplate.Footer>
+      </ViewTemplate.Section>
+    </ViewTemplate.Root>
+  );
+}
 
 // Marca del producto: tres columnas de libro de cuentas que crecen; la última, en azul de datos
 function ProductMark({ className = '' }: { className?: string }) {
@@ -76,10 +187,17 @@ function ProductMark({ className = '' }: { className?: string }) {
 
 
 export function ETFSimulator() {
+  const auth = useAuth();
   const [params, setParams] = useState<SimulationParams>(DEFAULT_PARAMS);
   const [etfs, setEtfs] = useState<ETFAsset[]>([]);
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [activeTab, setActiveTab] = useState<TabId>('sandbox');
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [isTimelineModalOpen, setIsTimelineModalOpen] = useState(false);
+
+  const selectTab = (next: TabId) => {
+    setActiveTab(next);
+    setMobileMoreOpen(false);
+  };
 
   // Estado para ciclo histórico individual seleccionado y capital base de prueba
   const [selectedCycleId, setSelectedCycleId] = useState<string | null>(null);
@@ -101,6 +219,9 @@ export function ETFSimulator() {
     setEtfs(plan.etfs);
     setMultiYearPlan(getDefault10YearTimelinePlan(nextParams.years));
     setPlanMessage(`Plan guardado cargado: "${plan.name}".`);
+    if (activeTab === 'sandbox' || activeTab === 'campana') {
+      selectTab('overview');
+    }
   };
 
   // Cargar modelo famoso de inversión
@@ -239,6 +360,14 @@ export function ETFSimulator() {
 
   // Título y frase de cada pantalla: el sustantivo y un dato del plan, no instrucciones
   const SCREENS: Record<TabId, { title: string; subtitle: string }> = {
+    sandbox: {
+      title: 'Sandbox',
+      subtitle: 'Simulador con precios de mercado en euros y dinero ficticio.',
+    },
+    campana: {
+      title: 'Campaña',
+      subtitle: 'Simulador con precios de mercado y dinero ficticio en niveles en solitario y retos temporales.',
+    },
     overview: {
       title: 'Resumen del plan',
       subtitle: `${formatCurrency(params.initialCapital)} € iniciales y ${contributionLabel} durante ${params.years} años${
@@ -275,12 +404,26 @@ export function ETFSimulator() {
     },
   };
   const screen = SCREENS[activeTab];
-  const emptyGuide = <EmptyPlanGuide onGoToPortfolio={() => setActiveTab('allocation')} />;
+  const emptyGuide = <EmptyPlanGuide onGoToPortfolio={() => selectTab('allocation')} />;
+
+  const mobileTabs: TabsBottomBarItem[] = [
+    { value: 'sandbox', label: 'Sandbox', icon: <Wallet className="w-5 h-5 tab-icon tab-icon--pop" /> },
+    { value: 'campana', label: 'Campaña', icon: <Flag className="w-5 h-5 tab-icon tab-icon--swing" /> },
+    { value: 'overview', label: 'Resumen', icon: <BarChart3 className="w-5 h-5 tab-icon tab-icon--grow" /> },
+    { value: 'allocation', label: 'Cartera', icon: <Layers className="w-5 h-5 tab-icon tab-icon--slide" /> },
+    {
+      value: 'more',
+      label: 'Más',
+      icon: <LayoutGrid className="w-5 h-5 tab-icon tab-icon--pop" />,
+      matchValues: ['annual', 'cycles', 'brokers', 'news', 'cases'],
+      onSelect: () => setMobileMoreOpen((prev) => !prev),
+    },
+  ];
 
   return (
     <Tabs.Root
       value={activeTab}
-      onValueChange={(val) => setActiveTab(val as TabId)}
+      onValueChange={(val) => selectTab(val as TabId)}
       className="min-h-screen bg-ground text-slate-900"
     >
       <div className="mx-auto flex max-w-[1520px]">
@@ -292,7 +435,15 @@ export function ETFSimulator() {
           </div>
 
           <Tabs.SideList label="Secciones" className="flex-1 overflow-y-auto">
-            <Tabs.SideGroup label="Tu plan">
+            <Tabs.SideGroup label="Simulador">
+              <Tabs.SideTrigger value="sandbox" icon={<Wallet className="h-4 w-4" strokeWidth={1.75} />}>
+                Sandbox
+              </Tabs.SideTrigger>
+              <Tabs.SideTrigger value="campana" icon={<Flag className="h-4 w-4" strokeWidth={1.75} />}>
+                Campaña
+              </Tabs.SideTrigger>
+            </Tabs.SideGroup>
+            <Tabs.SideGroup label="Calculadora">
               <Tabs.SideTrigger value="overview" icon={<BarChart3 className="h-4 w-4" strokeWidth={1.75} />}>
                 Resumen
               </Tabs.SideTrigger>
@@ -330,7 +481,7 @@ export function ETFSimulator() {
           </Tabs.SideList>
 
           <p className="px-3 pt-6 text-xs leading-5 text-slate-600">
-            Simulación educativa con rentabilidades supuestas. No es asesoramiento financiero.
+            Simulador educativo con precios de mercado, dinero ficticio y rentabilidades supuestas. No es asesoramiento financiero.
           </p>
         </aside>
 
@@ -380,6 +531,47 @@ export function ETFSimulator() {
             </div>
           )}
 
+          {/* Pestaña → Feature: sandbox (portada por defecto) */}
+          <Tabs.Panel value="sandbox" className="space-y-3">
+            <SandboxView onOpenAuth={() => setAuthModalOpen(true)} />
+            {!auth.loading && (!auth.enabled || !auth.user) && (
+              <section
+                aria-label="Acceso a las herramientas de calculadora sin registro"
+                className="rounded-lg border border-slate-200 bg-white px-5 py-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="min-w-0 space-y-1">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Calculadora y análisis disponibles sin registro
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Si prefieres proyectar un plan de ahorro en ETFs, comparar brókers o simular crisis históricas, puedes usar todas las herramientas sin crear cuenta.
+                  </p>
+                </div>
+                <div className="shrink-0">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    onClick={() => selectTab('overview')}
+                  >
+                    Abrir calculadora sin registro
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              </section>
+            )}
+          </Tabs.Panel>
+
+          {/* Pestaña → Feature: campana (SBX-22 sustituirá este panel por <CampanaView />) */}
+          <Tabs.Panel value="campana">
+            <CampanaPlaceholderPanel
+              showAuthAction={!auth.loading && auth.enabled && !auth.user}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onOpenSandbox={() => selectTab('sandbox')}
+              onOpenCalculator={() => selectTab('overview')}
+            />
+          </Tabs.Panel>
+
           {/* Pestaña → Feature: simulacion */}
           <Tabs.Panel value="overview">
             {!hasPlan ? emptyGuide : (
@@ -401,7 +593,7 @@ export function ETFSimulator() {
                 setMultiYearPlan(getDefault10YearTimelinePlan(params.years))
               }
               onOpenTimelineModal={() => setIsTimelineModalOpen(true)}
-              onNavigateTab={setActiveTab}
+              onNavigateTab={selectTab}
             />
             )}
           </Tabs.Panel>
@@ -484,21 +676,73 @@ export function ETFSimulator() {
           <Tabs.Panel value="cases">
             <CasosUsoView
               currentParams={params}
-              onNavigateTab={setActiveTab}
+              onNavigateTab={selectTab}
             />
           </Tabs.Panel>
 
           {/* ──────────────── Pie ──────────────── */}
           <footer className="mt-10 border-t border-slate-200 pt-5 lg:hidden">
             <p className="text-xs leading-5 text-slate-600">
-              Simulación educativa con rentabilidades supuestas. No es asesoramiento financiero.
+              Simulador educativo con precios de mercado, dinero ficticio y rentabilidades supuestas. No es asesoramiento financiero.
             </p>
           </footer>
         </div>
       </div>
 
+      {/* Menú flotante móvil para las herramientas adicionales de la calculadora */}
+      {mobileMoreOpen && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setMobileMoreOpen(false)}
+            className="fixed inset-0 z-30 bg-slate-950/20 lg:hidden"
+          />
+          <div
+            role="dialog"
+            aria-label="Más herramientas de calculadora"
+            className="fixed inset-x-3 bottom-[84px] z-40 mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-2 shadow-xl lg:hidden"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-2.5 pb-2 pt-1">
+              <span className="text-xs font-medium text-slate-600">
+                Más herramientas de calculadora
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                aria-label="Cerrar menú"
+                className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-1.5 grid grid-cols-1 gap-0.5">
+              {MORE_MOBILE_TABS.map((item) => {
+                const isActive = activeTab === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => selectTab(item.value)}
+                    className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-slate-900 text-white font-medium'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className={`shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}>
+                      {item.icon}
+                    </span>
+                    <span className="flex-1 truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
       {/* Navegación móvil y tableta: barra inferior con joroba deslizante */}
-      <Tabs.BottomBar className="lg:hidden" items={MOBILE_TABS} />
+      <Tabs.BottomBar className="lg:hidden" items={mobileTabs} />
 
       {/* ──────────────── Bottom Sheet Drawer: Modal de Estrés & Shocks ──────────────── */}
       <CycleTimelineModal

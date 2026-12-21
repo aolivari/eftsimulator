@@ -572,10 +572,21 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Posiciones abiertas y precios faltantes**: si `valuation.missingPrices.length > 0`, muestra aviso ámbar indicando qué tickers se valoran provisionalmente a coste. Lista cada posición de `state.positions` con nombre de `getSandboxEtf`, participaciones a 4 decimales (`SHARES_DECIMALS` con `NUMBER_LOCALE`), precio medio de compra, precio actual en EUR, fecha del precio (`priceAsOf`) indicando si es último cierre con mercado cerrado, valor de mercado y resultado en EUR y % (descriptivo, sin recomendaciones), con acceso directo a `onNavigateSection('market')` y estado vacío neutro. Responsive a `375 px` mediante tarjetas apiladas (`md:hidden`) y tabla en escritorio (`md:`+).
 - **Costes e impuestos visibles**: usa `summarizeCosts(operations, taxes.provision)` para mostrar comisiones de órdenes, custodia acumulada, retenciones de dividendos, impuestos estimados (`taxes.provision`) acompañados de `snapshot.taxNote`, y resultado simple sobre lo aportado.
 
-
+### SBX-18 · Navegación principal y portada (`src/app/ETFSimulator.tsx`)
+- **Portada por defecto y orden de pestañas (`TabId`)**: `ETFSimulator` arranca con `activeTab = 'sandbox'` (`'sandbox' | 'campana' | 'overview' | 'allocation' | 'cycles' | 'annual' | 'brokers' | 'news' | 'cases'`). Conserva las 7 vistas de la calculadora sin registro y mantiene operativo `AccountBar` (al cargar un plan guardado desde `'sandbox'` o `'campana'`, cambia a `'overview'`).
+- **IDs de pestaña para SBX-22 / SBX-23 / SBX-26**:
+  - `sandbox`: monta `<SandboxView onOpenAuth={() => setAuthModalOpen(true)} />` y, sin sesión, ofrece un acceso directo de 1 clic (`Abrir calculadora sin registro` → `'overview'`).
+  - `campana`: monta `<CampanaPlaceholderPanel />` dentro de `<Tabs.Panel value="campana">` con `ViewTemplate`; **SBX-22** sustituye ese panel en una sola línea por `<CampanaView />` (y **SBX-23 / SBX-26** operan dentro de esa vista sin cambiar el `TabId`).
+- **Navegación móvil (`Tabs.BottomBar` en `src/shared/ui/compound/Tabs.tsx`)**: admite `matchValues` y `onSelect` en `TabsBottomBarItem`; en móvil muestra 5 elementos (`Sandbox`, `Campaña`, `Resumen`, `Cartera`, `Más`) sin solapamiento a `375 px`, y `Más` despliega el menú con las 5 herramientas restantes (`annual`, `cycles`, `brokers`, `news`, `cases`).
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-18 · helium · en revisión
+- Hecho: reordenada la navegación de `src/app/ETFSimulator.tsx` para poner `sandbox` como portada por defecto (`<SandboxView />`) y `campana` (`CampanaPlaceholderPanel` educativo con `ViewTemplate`, listo para sustituirse por `<CampanaView />` en SBX-22) delante de todas las herramientas de la calculadora (`overview`, `allocation`, `annual`, `cycles`, `brokers`, `news`, `cases`). Añadido acceso de 1 clic `Abrir calculadora sin registro` en `sandbox` cuando no hay sesión, transición a `overview` al cargar un plan guardado desde `sandbox`/`campana`, y soporte en `Tabs.BottomBar` (`matchValues` y `onSelect`) para ofrecer 5 botones en barra inferior móvil + menú `Más` sin solapamientos a `375 px`. Subtítulos con "simulador con precios de mercado" y dinero ficticio, sin "trading real".
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-18". Los identificadores de pestaña en `ETFSimulator.tsx` quedan fijados como `'sandbox'` y `'campana'` para SBX-22, SBX-23 y SBX-26.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/shared/ui/compound/Tabs.tsx`, `src/app/ETFSimulator.tsx`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-15 · hydrogen · en revisión
 - Hecho: creado `src/features/sandbox/components/SandboxHistoryPanel.tsx` (orden descendente con desempate inverso de inserción, filtros por tipo, detalle operativo a 4 decimales en compras/ventas y retención del 19 % en dividendos, importes/comisiones con `.num` y `formatCurrency`, ceros en `text-slate-500`, estados vacíos y vista móvil a 375 px + tabla de escritorio), conectado por defecto en `SandboxView.tsx` y reexportado en `src/features/sandbox/index.ts`. Añadido parámetro opcional `digits = 0` a `formatCurrency` en `src/shared/utils/index.ts`.
