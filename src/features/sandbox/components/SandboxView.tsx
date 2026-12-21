@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
 import { Badge, Button, Card, Tabs, ViewTemplate } from '../../../shared/ui';
-import { formatCurrency, formatDateShort } from '../../../shared/utils';
+import { formatCurrency } from '../../../shared/utils';
 import { useAuth } from '../../cuentas';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
 import type {
@@ -14,6 +14,10 @@ import type {
 import { SandboxCreateForm } from './SandboxCreateForm';
 import { SandboxGuestInvite } from './SandboxGuestInvite';
 import { SandboxHistoryPanel } from './SandboxHistoryPanel';
+import { SandboxMarketPanel } from './SandboxMarketPanel';
+import { SandboxPortfolioPanel } from './SandboxPortfolioPanel';
+
+
 
 const SANDBOX_NOTICE =
   'Simulador educativo con dinero ficticio y precios de mercado en euros (con mercado cerrado se usa el último cierre). No constituye asesoramiento financiero ni supone órdenes reales.';
@@ -234,55 +238,7 @@ export function SandboxView({
               {renderPortfolioPanel ? (
                 renderPortfolioPanel(panelProps)
               ) : (
-                <ViewTemplate.Section id="sandbox-portfolio-base" variant="card">
-                  <Card.Header>
-                    <div>
-                      <h3 className="text-base font-semibold text-slate-900">Resumen de tu cartera</h3>
-                      <p className="mt-0.5 text-sm text-slate-600">
-                        Creada el {formatDateShort(snapshot.portfolio.createdAt)} con {brokerName}.
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      onClick={() => setSection('market')}
-                    >
-                      Ir al mercado
-                    </Button>
-                  </Card.Header>
-                  <Card.Body>
-                    <ViewTemplate.Grid cols={4}>
-                      <div className="rounded-md border border-slate-200 p-3.5">
-                        <p className="text-xs text-slate-600">Valor total</p>
-                        <p className="num mt-1 text-lg font-semibold text-slate-900">
-                          {formatCurrency(snapshot.valuation.totalValue)} €
-                        </p>
-                      </div>
-                      <div className="rounded-md border border-slate-200 p-3.5">
-                        <p className="text-xs text-slate-600">Efectivo disponible</p>
-                        <p className="num mt-1 text-lg font-semibold text-slate-900">
-                          {formatCurrency(snapshot.state.cash)} €
-                        </p>
-                      </div>
-                      <div className="rounded-md border border-slate-200 p-3.5">
-                        <p className="text-xs text-slate-600">Aportado acumulado</p>
-                        <p className="num mt-1 text-lg font-semibold text-slate-900">
-                          {formatCurrency(snapshot.state.totalDeposited)} €
-                        </p>
-                      </div>
-                      <div className="rounded-md border border-slate-200 p-3.5">
-                        <p className="text-xs text-slate-600">Aportación mensual</p>
-                        <p className="num mt-1 text-lg font-semibold text-slate-900">
-                          {formatCurrency(snapshot.portfolio.monthlyContribution)} €/mes
-                        </p>
-                      </div>
-                    </ViewTemplate.Grid>
-                    <p className="mt-4 text-xs text-slate-600 leading-relaxed">
-                      {snapshot.taxNote}
-                    </p>
-                  </Card.Body>
-                </ViewTemplate.Section>
+                <SandboxPortfolioPanel {...panelProps} />
               )}
             </Tabs.Panel>
 
@@ -290,18 +246,7 @@ export function SandboxView({
               {renderMarketPanel ? (
                 renderMarketPanel(panelProps)
               ) : (
-                <ViewTemplate.Section id="sandbox-market-base" variant="card">
-                  <Card.Body className="space-y-2">
-                    <h3 className="text-base font-semibold text-slate-900">Mercado de ETFs en EUR</h3>
-                    <p className="text-sm text-slate-600">
-                      Dispones de{' '}
-                      <span className="num font-semibold text-slate-900">
-                        {formatCurrency(snapshot.state.cash)} €
-                      </span>{' '}
-                      en efectivo ficticio para lanzar órdenes manuales con {brokerName}.
-                    </p>
-                  </Card.Body>
-                </ViewTemplate.Section>
+                <SandboxMarketPanel {...panelProps} />
               )}
             </Tabs.Panel>
 

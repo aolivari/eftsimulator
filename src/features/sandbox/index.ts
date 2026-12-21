@@ -1,7 +1,10 @@
 export { SandboxView } from './components/SandboxView';
+export { SandboxPortfolioPanel } from './components/SandboxPortfolioPanel';
 export { SandboxGuestInvite } from './components/SandboxGuestInvite';
 export { SandboxCreateForm } from './components/SandboxCreateForm';
 export { SandboxHistoryPanel } from './components/SandboxHistoryPanel';
+export { SandboxMarketPanel } from './components/SandboxMarketPanel';
+
 export {
   sandboxService,
   SandboxServiceError,
@@ -31,6 +34,7 @@ export type {
   SellSandboxEtfInput,
   SandboxSectionId,
   SandboxPanelProps,
+  SandboxPortfolioPanelProps,
   SandboxGuestInviteProps,
   SandboxCreateFormProps,
   SandboxViewProps,
