@@ -58,7 +58,7 @@ class AIRunnerDaemon {
       doneListId: null,
     };
 
-    const targetModels = ['opus', 'sonet', 'haiku', 'flash', 'argon'];
+    const targetModels = ['opus', 'sonet', 'haiku', 'neon', 'carbon', 'helium', 'hydrogen'];
 
     for (const list of lists) {
       const name = list.name.trim().toLowerCase();

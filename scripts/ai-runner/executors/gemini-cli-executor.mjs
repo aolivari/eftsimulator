@@ -119,10 +119,13 @@ function findExistingConversationForWorktree(worktreePath) {
 
 export async function runGeminiCliAgent({ model, prompt, worktreePath, cardTitle }) {
   const env = loadEnv();
-  const modelFlag =
-    model === 'argon'
-      ? env.AI_RUNNER_MODEL_ARGON || 'pro'
-      : env.AI_RUNNER_MODEL_FLASH || 'flash';
+  const modelMap = {
+    neon: env.AI_RUNNER_MODEL_NEON || 'pro',
+    carbon: env.AI_RUNNER_MODEL_CARBON || 'pro',
+    helium: env.AI_RUNNER_MODEL_HELIUM || 'flash',
+    hydrogen: env.AI_RUNNER_MODEL_HYDROGEN || 'flash',
+  };
+  const modelFlag = modelMap[model] || 'flash';
 
   let agyBin;
   let agyEnv;
