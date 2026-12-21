@@ -30,14 +30,14 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | # | Historia | Agente | Depende de | Estado | Rama | PR |
 |---|---|---|---|---|---|---|
 | SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | fusionada | — | [#35](https://github.com/aolivari/eftsimulator/pull/35) |
-| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | en revisión | ai/flash/hu-21-flash-sbx-02-catalogo-cerrado- | [#36](https://github.com/aolivari/eftsimulator/pull/36) |
-| SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | pendiente | — | — |
+| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | fusionada | — | [#36](https://github.com/aolivari/eftsimulator/pull/36) |
+| SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | fusionada | — | [#40](https://github.com/aolivari/eftsimulator/pull/40) |
 | SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
 | SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | pendiente | — | — |
 | SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | pendiente | — | — |
 | SBX-07 | Aportaciones mensuales y plan automático de referencia | sonet | SBX-03, SBX-04 | pendiente | — | — |
 | SBX-08 | Métricas de la cartera | sonet | SBX-03 | pendiente | — | — |
-| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | pendiente | — | — |
+| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | en revisión | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
 | SBX-10 | API del sandbox: crear cartera y operar | opus | SBX-02, SBX-03, SBX-04, SBX-09 | pendiente | — | — |
 | SBX-11 | Devengo al abrir: aportaciones, custodia y dividendos | sonet | SBX-06, SBX-07, SBX-10 | pendiente | — | — |
 | SBX-12 | Feature sandbox y alta de cartera | sonet | SBX-10 | pendiente | — | — |
@@ -460,8 +460,27 @@ Completar cuando una historia fija una decisión que otra necesita.
   - `cash` (`BIL`): 16 meses sin dato (`2006-01..2007-04`); empieza en `2007-05`.
   - Resto (`sp500`, `tech`, `bonds`, `gold`, `defensive_equity`) y `EURUSD=X`: 0 huecos (`2006-01..2026-11`).
 
+### SBX-09 · Tablas y escritura atómica (`supabase/schema.sql`, sección 5)
+- **Tablas**: `sandbox_portfolios` (equivale a `SandboxPortfolio` en snake_case: `mode`, `broker_id`, `initial_capital`, `monthly_contribution`, `level`, `simulated_month`, `status`, más `creation_key`) y `sandbox_operations` (equivale a `LedgerOperation`: `type`, `executed_at`, `idempotency_key`, `ticker`, `shares`, `price`, `amount`, `fee`, `withholding`, `net_amount`, `ex_date`). Un usuario puede tener varias carteras; la base de datos **no** limita a una cartera activa por modo: lo decide la API (SBX-10/17/26).
+- **Restricciones**: `level` solo fuera de `sandbox`; `simulated_month` (≥ 1) solo en `campaign_history`. Cada tipo de operación tiene sus campos obligatorios y prohibidos (`deposit`/`fee`/`custody` sin ticker ni fee; `buy`/`sell` con ticker, `shares` y `price` > 0; `dividend` con ticker, `withholding` en [0, 1), `net_amount` ≤ `amount` y `ex_date`).
+- **Columnas calculadas**: `cash_delta` (deposit +amount, buy −(amount+fee), sell amount−fee, fee/custody −amount, dividend +net_amount) y `shares_delta` (buy +shares, sell −shares). El efectivo es `sum(cash_delta)`; el motor (SBX-03) debe dar el mismo resultado.
+- **Lectura**: el navegador lee sus filas con RLS (`auth.uid() = user_id`). **No hay escritura de cliente**: ni políticas ni permisos de `insert/update/delete` para `anon`/`authenticated`.
+- **Escritura**: solo `service_role` (api/sandbox.ts) mediante dos funciones RPC que devuelven `jsonb` (nunca lanzan error por reglas de negocio):
+  - `sandbox_create_portfolio(p_user_id, p_creation_key, p_mode, p_broker_id, p_initial_capital, p_monthly_contribution = 0, p_level = null, p_simulated_month = null, p_started_at = now())` → `{ ok: true, portfolioId, created }` o `{ ok: false, code: 'invalid_portfolio', reason }`. Crea la cartera y el `deposit` del capital inicial (clave `initial-deposit`) en la misma transacción. Repetir la misma `p_creation_key` devuelve la cartera existente con `created: false`.
+  - `sandbox_append_operations(p_portfolio_id, p_user_id, p_operations jsonb)` → `{ ok: true, cash, inserted: [{ id, idempotencyKey }], duplicates: [idempotencyKey] }` o `{ ok: false, code, reason, idempotencyKey }`. `p_operations` es un array de operaciones en camelCase como en `src/types/sandbox.ts`, sin `id` ni `portfolioId`; se aplican en orden. Bloquea la cartera (`FOR UPDATE`), comprueba dueño y `status = 'active'`, y rechaza el lote entero si el efectivo o las participaciones de un ticker quedan en negativo tras cualquier operación. Una clave ya registrada no se inserta (va en `duplicates`) y no cuenta como error.
+  - Códigos de rechazo: `portfolio_not_found`, `portfolio_not_active`, `invalid_operation`, `invalid_amount`, `invalid_shares`, `insufficient_cash`, `insufficient_shares`, `duplicate` (mismo dividendo `ticker` + `exDate` con otra clave). `reason` va en español.
+- **Redondeo**: la base de datos no redondea. Un importe con más de 2 decimales o unas participaciones/precio con más de 4 se rechazan; el motor debe redondear antes de enviarlos.
+- **Inmutabilidad**: un trigger impide `update` en `sandbox_operations`, también con la clave de servicio. Las carteras sí se actualizan (`status`, `simulated_month`) con un `update` directo del servidor.
+- **Baja de cuenta**: todo se borra en cascada desde `auth.users`.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-09 · opus · en revisión
+- Hecho: sección 5 de `supabase/schema.sql` con `sandbox_portfolios`, `sandbox_operations` (RLS de solo lectura del dueño, sin escritura de cliente, borrado en cascada) y las funciones `sandbox_create_portfolio` y `sandbox_append_operations` (bloqueo `FOR UPDATE`, idempotencia por clave y por evento de dividendo, sin saldo ni participaciones negativas), ejecutables solo por `service_role`. Probado en PGlite 0.6.3 (Postgres 19 en memoria) con stubs de `auth.users`, `auth.uid()` y los roles de Supabase: el esquema se ejecuta dos veces sin error y pasan 27 casos (doble clic, saldo justo, lote que falla a medias, cartera ajena o archivada, decimales de más, RLS, permisos y cascada).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-09". SBX-10 debe llamar a las dos funciones por RPC con la clave de servicio y el `user_id` sacado del token, y redondear importes a 2 decimales y participaciones a 4 antes de enviarlos. SBX-11 puede mandar todas las operaciones vencidas en un solo lote. SBX-17 archiva con `update sandbox_portfolios set status = 'archived'`. SBX-21 avanza `simulated_month` con un `update`; si necesita guardar estrellas, añade columnas a `sandbox_portfolios`.
+- Pendiente o bloqueo: el propietario debe ejecutar la sección 5 de `supabase/schema.sql` en el SQL Editor. No se ha probado la concurrencia real (PGlite usa una sola conexión): la garantía se apoya en el `select … for update` sobre la cartera, que en Postgres con `read committed` (el nivel de Supabase) hace esperar a la segunda petición hasta que la primera confirme, y después recalcula el saldo. `npm run test:sandbox` aún no existe: lo crea SBX-03.
+- Archivos tocados: `supabase/schema.sql`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-03 · opus · en revisión
 - Hecho: motor puro del libro en `src/engine/sandbox/ledger.ts` (derivar estado, aplicar y validar operaciones, FIFO, presupuestos de compra y venta, valoración) y 66 tests con `node --test` en `scripts/sandbox/sandbox.test.ts`, incluidas secuencias aleatorias de compra y venta que comprueban que el redondeo no crea ni destruye dinero. Script `npm run test:sandbox` en `package.json`.
