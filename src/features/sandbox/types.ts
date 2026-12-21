@@ -156,6 +156,11 @@ export interface SandboxPanelProps {
   onNavigateSection: (section: SandboxSectionId) => void;
 }
 
+export interface SandboxPortfolioPanelProps extends SandboxPanelProps {
+  /** Hueco opcional para insertar la gráfica comparativa frente al plan automático (SBX-16). */
+  chartSlot?: ReactNode;
+}
+
 export interface SandboxGuestInviteProps {
   /** Si se omite, el propio componente gestiona la apertura de `AuthModal`. */
   onOpenAuth?: () => void;

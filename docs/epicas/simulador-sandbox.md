@@ -556,8 +556,20 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **SBX-17 ("Reiniciar cartera")**: conecta la acción de reinicio/archivado en `renderHeaderActions` o en la vista de cartera y llama a `onReload()` / `onSnapshotChange`.
   - **SBX-18 (portada)**: monta `<SandboxView />` desde `src/features/sandbox` en `src/app/ETFSimulator.tsx` (opcionalmente pasando `onOpenAuth`).
 
+### SBX-13 · Pantalla "Mi cartera" (`src/features/sandbox/components/SandboxPortfolioPanel.tsx`)
+- **Componente y contrato (`SandboxPortfolioPanelProps`)**: extiende `SandboxPanelProps` (`{ snapshot, onSnapshotChange, onReload, onNavigateSection }`) con el hueco opcional `chartSlot?: ReactNode` para que SBX-16 inserte la gráfica comparativa frente al plan automático entre la tarjeta principal y las posiciones abiertas. Conectado como panel por defecto de `Tabs.Panel value="portfolio"` en `SandboxView` (mantiene `renderPortfolioPanel` como override) y reexportado en `src/features/sandbox/index.ts`.
+- **Tarjeta negra principal (`#0a0a0a`, divisiones `#262626`)**: única tarjeta negra de la pantalla con el valor total en EUR (`36–44 px`, clase `num`), resultado global frente a lo aportado (`totalValue - totalDeposited`, en EUR y %, positivo en `#5b9bff`, negativo en `#ff8a80`, cero en `text-slate-400`), valor neto estimado tras impuestos (`valuation.netValue`), efectivo disponible (`state.cash`) y aportado acumulado (`state.totalDeposited`).
+- **Posiciones abiertas y precios faltantes**: si `valuation.missingPrices.length > 0`, muestra aviso ámbar indicando qué tickers se valoran provisionalmente a coste. Lista cada posición de `state.positions` con nombre de `getSandboxEtf`, participaciones a 4 decimales (`SHARES_DECIMALS` con `NUMBER_LOCALE`), precio medio de compra, precio actual en EUR, fecha del precio (`priceAsOf`) indicando si es último cierre con mercado cerrado, valor de mercado y resultado en EUR y % (descriptivo, sin recomendaciones), con acceso directo a `onNavigateSection('market')` y estado vacío neutro. Responsive a `375 px` mediante tarjetas apiladas (`md:hidden`) y tabla en escritorio (`md:`+).
+- **Costes e impuestos visibles**: usa `summarizeCosts(operations, taxes.provision)` para mostrar comisiones de órdenes, custodia acumulada, retenciones de dividendos, impuestos estimados (`taxes.provision`) acompañados de `snapshot.taxNote`, y resultado simple sobre lo aportado.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-13 · helium · en revisión
+- Hecho: creado `src/features/sandbox/components/SandboxPortfolioPanel.tsx` (`SandboxPortfolioPanelProps` extendiendo `SandboxPanelProps` con `chartSlot?: ReactNode`), conectado en `SandboxView.tsx` como panel por defecto de la pestaña `portfolio` y reexportado desde `src/features/sandbox/index.ts` y `src/features/sandbox/types.ts`. Incluye tarjeta negra única, aviso ámbar para `missingPrices`, listado de posiciones abiertas (tarjetas apiladas a `375 px` y tabla en `md:`+), estado vacío neutro y desglose de `summarizeCosts` junto a `taxNote`.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-13". SBX-16 puede pasar la gráfica comparativa por `chartSlot` de `SandboxPortfolioPanel` o montándola dentro de `renderPortfolioPanel` envolviendo `<SandboxPortfolioPanel {...props} chartSlot={...} />`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/features/sandbox/components/SandboxPortfolioPanel.tsx` (nuevo), `src/features/sandbox/components/SandboxView.tsx`, `src/features/sandbox/types.ts`, `src/features/sandbox/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-12 · helium · en revisión
 - Hecho: creada la feature `src/features/sandbox/` respetando `eslint-plugin-boundaries` (`types.ts`, `services/sandboxService.ts`, `components/SandboxGuestInvite.tsx`, `components/SandboxCreateForm.tsx`, `components/SandboxView.tsx` e `index.ts`), sin tocar `src/app/ETFSimulator.tsx`.
