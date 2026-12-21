@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadEnv } from '../config.mjs';
 
+// Tiempo que se espera tras un paso de herramienta con ERROR antes de dar la conversación por fallida.
+const TOOL_ERROR_GRACE_MS = 90 * 1000;
+
 function resolveAntigravityBin() {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const candidate = path.join(localAppData, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe');
@@ -320,7 +323,24 @@ REGLAS OBLIGATORIAS PARA TUS HERRAMIENTAS:
       };
     }
 
-    if (lastStep.status === 'ERROR' || lastStep.status === 'CANCELED') {
+    if (lastStep.status === 'CANCELED') {
+      console.warn(`⚠️ Conversación ${conversationId} terminó con estado: ${lastStep.status}`);
+      return {
+        success: false,
+        error: `Estado de conversación: ${lastStep.status}`,
+      };
+    }
+
+    if (lastStep.status === 'ERROR') {
+      // Un paso de herramienta (p. ej. un edit_file cuyo texto no coincide) puede fallar y el agente
+      // lo corrige en el paso siguiente: no es el final de la conversación. Solo se da por fallida si
+      // el error es de la propia respuesta del modelo o si, tras el error, no hay actividad.
+      const isToolStep = lastStep.type !== 'PLANNER_RESPONSE';
+      const stepTime = lastStep.created_at ? new Date(lastStep.created_at).getTime() : 0;
+      const idleMs = stepTime ? Date.now() - stepTime : 0;
+      if (isToolStep && idleMs < TOOL_ERROR_GRACE_MS) {
+        continue;
+      }
       console.warn(`⚠️ Conversación ${conversationId} terminó con estado: ${lastStep.status}`);
       return {
         success: false,
