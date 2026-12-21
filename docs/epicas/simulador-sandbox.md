@@ -32,12 +32,12 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | fusionada | — | [#35](https://github.com/aolivari/eftsimulator/pull/35) |
 | SBX-02 | Catálogo cerrado de ETF en euros | flash | — | fusionada | — | [#36](https://github.com/aolivari/eftsimulator/pull/36) |
 | SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | fusionada | — | [#40](https://github.com/aolivari/eftsimulator/pull/40) |
-| SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
-| SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | pendiente | — | — |
-| SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | pendiente | — | — |
+| SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | fusionada | — | [#42](https://github.com/aolivari/eftsimulator/pull/42) |
+| SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | fusionada | — | [#43](https://github.com/aolivari/eftsimulator/pull/43) |
+| SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | fusionada | — | [#44](https://github.com/aolivari/eftsimulator/pull/44) |
 | SBX-07 | Aportaciones mensuales y plan automático de referencia | sonet | SBX-03, SBX-04 | pendiente | — | — |
-| SBX-08 | Métricas de la cartera | sonet | SBX-03 | pendiente | — | — |
-| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | en revisión | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
+| SBX-08 | Métricas de la cartera | sonet | SBX-03 | fusionada | — | [#45](https://github.com/aolivari/eftsimulator/pull/45) |
+| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | fusionada | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
 | SBX-10 | API del sandbox: crear cartera y operar | opus | SBX-02, SBX-03, SBX-04, SBX-09 | pendiente | — | — |
 | SBX-11 | Devengo al abrir: aportaciones, custodia y dividendos | sonet | SBX-06, SBX-07, SBX-10 | pendiente | — | — |
 | SBX-12 | Feature sandbox y alta de cartera | sonet | SBX-10 | pendiente | — | — |
@@ -481,6 +481,13 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Inmutabilidad**: un trigger impide `update` en `sandbox_operations`, también con la clave de servicio. Las carteras sí se actualizan (`status`, `simulated_month`) con un `update` directo del servidor.
 - **Baja de cuenta**: todo se borra en cascada desde `auth.users`.
 
+### SBX-08 · Métricas (`src/engine/sandbox/metrics.ts`)
+- **Entrada**: `LedgerOperation[]` y `ValuationPoint[]` (`{ date, value }`): valor total (efectivo + posiciones a mercado) tras aplicar las operaciones con `executedAt <= date`. Quien llame (SBX-13, SBX-16, SBX-20) construye la serie con `valuePositions` y los cierres diarios; si hay `missingPrices`, debe señalarlo.
+- **TWR**: `timeWeightedReturn(ops, valuations)` encadena `(valor_final − ingresado_en_el_tramo) / valor_inicial`; los depósitos del tramo `(prev, cur]` se consideran al final. Índice base 100 en la primera valoración con saldo. Comisiones y custodia reducen la rentabilidad. Valores negativos/no finitos o fechas inválidas lanzan `Error`. Rentabilidades y caídas son **fracciones**.
+- **Caída máxima**: `maxDrawdown(series)` sobre el índice del TWR → `{ depth (fracción positiva), peakDate, troughDate, recoveryDate | null }`. Es la cifra que SBX-20 compara con el límite del nivel.
+- **Costes**: `summarizeCosts(ops, estimatedTaxes = 0)` → `{ fees (órdenes + sueltas), custody, estimatedTaxes, total, dividendWithholding }`. Los impuestos estimados los pasa el llamador (SBX-05); `dividendWithholding` es informativo y no entra en `total`.
+- **Todo junto**: `computePortfolioMetrics(ops, valuations, { estimatedTaxes? })` → `{ returns, maxDrawdown, costs, totalDeposited, gain }`.
+
 ### SBX-05 · Impuestos estimados (`src/engine/sandbox/taxes.ts`, tipos en `src/types/sandbox.ts`)
 - **Entrada**: `estimateTaxes(operations, options?)` recibe el mismo `LedgerOperation[]` que `deriveLedgerState` (en orden de alta) y devuelve `{ ok: true, estimate: TaxEstimate }` o el mismo rechazo del motor si el libro es inválido. Es puro y se puede llamar en el servidor (SBX-10/11) o en el navegador.
 - **Salida** (`TaxEstimate`): `realized` (una `RealizedGain` por venta, con los lotes FIFO consumidos y su coste), `years` (un `TaxYearSummary` por año natural con ganancias, pérdidas, dividendos, custodia deducida, compensación, base, cuota, retenciones y `provision`), `totalTax`, `totalWithholdings` y `provision`.
@@ -497,6 +504,12 @@ Completar cuando una historia fija una decisión que otra necesita.
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-08 · sonet · en revisión
+- Hecho: `src/engine/sandbox/metrics.ts` con rentabilidad ponderada por tiempo (la aportación no cuenta como ganancia), máxima caída sobre esa serie y costes acumulados (comisiones, custodia, impuestos estimados). 16 tests nuevos en `scripts/sandbox/sandbox.test.ts` (82 en total, todos verdes).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-08". SBX-13/16 deben aportar la serie de valoraciones; SBX-20 usa `maxDrawdown().depth`; SBX-05 aporta `estimatedTaxes`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/engine/sandbox/metrics.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-06 · sonet · en revisión
 - Hecho: `src/engine/sandbox/dividends.ts` convierte eventos de dividendo en operaciones `dividend` (solo cobra quien tenía participaciones antes de la fecha ex, retención del 19 % guardada en la operación, idempotente por ticker + fecha ex) y resume la retención por año para impuestos. 8 tests nuevos en `scripts/sandbox/sandbox.test.ts` (74 en total).

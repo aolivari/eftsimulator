@@ -930,3 +930,176 @@ describe('SBX-06 · Dividendos de los ETF de distribución', () => {
     assert.deepEqual(summary.byYear[2026], { gross: 20, withheld: 3.8, net: 16.2 });
   });
 });
+
+// ─── SBX-08 · Métricas de la cartera ─────────────────────────────────────────
+
+const metrics = await import('../../src/engine/sandbox/metrics.ts');
+const { computePortfolioMetrics, maxDrawdown, summarizeCosts, timeWeightedReturn } = metrics;
+
+function depositAt(amount: number, executedAt: string): DepositOperation {
+  return { ...deposit(amount), executedAt };
+}
+
+const near = (actual: number, expected: number, eps = 1e-9): void =>
+  assert.ok(Math.abs(actual - expected) < eps, `${actual} ≠ ${expected}`);
+
+describe('SBX-08 · Métricas de la cartera', () => {
+  describe('rentabilidad ponderada por tiempo', () => {
+    it('una aportación sin movimiento de mercado no es ganancia', () => {
+      const ops = [depositAt(1000, '2026-01-01T00:00:00Z'), depositAt(500, '2026-02-01T00:00:00Z')];
+      const r = timeWeightedReturn(ops, [
+        { date: '2026-01-01T00:00:00Z', value: 1000 },
+        { date: '2026-02-01T00:00:00Z', value: 1500 },
+      ]);
+      assert.equal(r.totalReturn, 0);
+      assert.equal(r.series.at(-1)?.index, 100);
+    });
+
+    it('encadena tramos: +10 %, aportación, −5 %', () => {
+      const ops = [depositAt(1000, '2026-01-01T00:00:00Z'), depositAt(1000, '2026-02-01T00:00:00Z')];
+      const r = timeWeightedReturn(ops, [
+        { date: '2026-01-01T00:00:00Z', value: 1000 },
+        { date: '2026-02-01T00:00:00Z', value: 2100 }, // 1000 * 1,10 + 1000 aportados
+        { date: '2026-03-01T00:00:00Z', value: 1995 }, // 2100 * 0,95
+      ]);
+      near(r.totalReturn, 1.1 * 0.95 - 1);
+    });
+
+    it('la fecha de las valoraciones no tiene que venir ordenada', () => {
+      const ops = [depositAt(1000, '2026-01-01T00:00:00Z')];
+      const r = timeWeightedReturn(ops, [
+        { date: '2026-03-01T00:00:00Z', value: 1200 },
+        { date: '2026-01-01T00:00:00Z', value: 1000 },
+      ]);
+      near(r.totalReturn, 0.2);
+    });
+
+    it('ignora valoraciones anteriores al primer ingreso (saldo 0)', () => {
+      const ops = [depositAt(1000, '2026-02-01T00:00:00Z')];
+      const r = timeWeightedReturn(ops, [
+        { date: '2026-01-01T00:00:00Z', value: 0 },
+        { date: '2026-02-01T00:00:00Z', value: 1000 },
+        { date: '2026-03-01T00:00:00Z', value: 1100 },
+      ]);
+      assert.equal(r.series.length, 2);
+      near(r.totalReturn, 0.1);
+    });
+
+    it('sin valoraciones o sin saldo devuelve serie vacía y 0', () => {
+      assert.deepEqual(timeWeightedReturn([], []), { series: [], totalReturn: 0 });
+      assert.equal(timeWeightedReturn([], [{ date: '2026-01-01T00:00:00Z', value: 0 }]).series.length, 0);
+    });
+
+    it('rechaza valores negativos o no finitos y fechas inválidas', () => {
+      assert.throws(() => timeWeightedReturn([], [{ date: '2026-01-01T00:00:00Z', value: -1 }]));
+      assert.throws(() => timeWeightedReturn([], [{ date: '2026-01-01T00:00:00Z', value: NaN }]));
+      assert.throws(() => timeWeightedReturn([], [{ date: 'ayer', value: 1 }]));
+    });
+
+    it('las comisiones reducen la rentabilidad', () => {
+      const ops = [depositAt(1000, '2026-01-01T00:00:00Z')];
+      const r = timeWeightedReturn(ops, [
+        { date: '2026-01-01T00:00:00Z', value: 1000 },
+        { date: '2026-01-02T00:00:00Z', value: 999 },
+      ]);
+      near(r.totalReturn, -0.001);
+    });
+  });
+
+  describe('máxima caída', () => {
+    const series = (indices: number[]) =>
+      indices.map((index, i) => ({
+        date: `2026-0${i + 1}-01T00:00:00Z`,
+        index,
+        cumulativeReturn: index / 100 - 1,
+      }));
+
+    it('calcula la peor caída de máximo a mínimo y su recuperación', () => {
+      const dd = maxDrawdown(series([100, 120, 90, 100, 130, 117]));
+      near(dd.depth, 0.25);
+      assert.equal(dd.peakDate, '2026-02-01T00:00:00Z');
+      assert.equal(dd.troughDate, '2026-03-01T00:00:00Z');
+      assert.equal(dd.recoveryDate, '2026-05-01T00:00:00Z');
+    });
+
+    it('sin recuperación, recoveryDate es null', () => {
+      const dd = maxDrawdown(series([100, 80, 90]));
+      near(dd.depth, 0.2);
+      assert.equal(dd.recoveryDate, null);
+    });
+
+    it('serie creciente o vacía: caída 0', () => {
+      assert.equal(maxDrawdown(series([100, 101, 105])).depth, 0);
+      assert.deepEqual(maxDrawdown([]), { depth: 0, peakDate: null, troughDate: null, recoveryDate: null });
+    });
+
+    it('una aportación grande no oculta ni inventa caídas', () => {
+      // Saldo: 1000 → 900 (−10 %) → aportación de 5000 → 5900. El saldo "sube" pero la caída fue del 10 %.
+      const ops = [depositAt(1000, '2026-01-01T00:00:00Z'), depositAt(5000, '2026-03-01T00:00:00Z')];
+      const m = computePortfolioMetrics(ops, [
+        { date: '2026-01-01T00:00:00Z', value: 1000 },
+        { date: '2026-02-01T00:00:00Z', value: 900 },
+        { date: '2026-03-01T00:00:00Z', value: 5900 },
+      ]);
+      near(m.maxDrawdown.depth, 0.1);
+      assert.equal(m.maxDrawdown.recoveryDate, null);
+    });
+  });
+
+  describe('costes', () => {
+    it('suma comisiones de órdenes y sueltas, custodia e impuestos estimados', () => {
+      const ops: LedgerOperation[] = [
+        deposit(10000),
+        buy('VWCE', 10, 100, 1),
+        sell('VWCE', 5, 110, 1),
+        { ...deposit(1), type: 'fee', amount: 0.1 } as LedgerOperation,
+        { ...deposit(1), type: 'custody', amount: 2.5 } as LedgerOperation,
+        dividend('VWCE', 10),
+      ];
+      const c = summarizeCosts(ops, 3.2);
+      assert.equal(c.fees, 2.1);
+      assert.equal(c.custody, 2.5);
+      assert.equal(c.estimatedTaxes, 3.2);
+      assert.equal(c.total, 7.8);
+      assert.equal(c.dividendWithholding, 1.9);
+    });
+
+    it('sin operaciones todo es 0 y rechaza impuestos inválidos', () => {
+      const c = summarizeCosts([]);
+      assert.deepEqual(c, { fees: 0, custody: 0, estimatedTaxes: 0, total: 0, dividendWithholding: 0 });
+      assert.throws(() => summarizeCosts([], -1));
+      assert.throws(() => summarizeCosts([], NaN));
+    });
+
+    it('no acumula errores de coma flotante', () => {
+      const ops: LedgerOperation[] = Array.from({ length: 1000 }, () => buy('VWCE', 1, 1, 0.1));
+      assert.equal(summarizeCosts(ops).fees, 100);
+    });
+  });
+
+  describe('computePortfolioMetrics', () => {
+    it('junta rentabilidad, caída, costes, ingresado y ganancia', () => {
+      const ops: LedgerOperation[] = [
+        depositAt(1000, '2026-01-01T00:00:00Z'),
+        depositAt(500, '2026-02-01T00:00:00Z'),
+      ];
+      const m = computePortfolioMetrics(
+        ops,
+        [
+          { date: '2026-01-01T00:00:00Z', value: 1000 },
+          { date: '2026-02-01T00:00:00Z', value: 1600 },
+        ],
+        { estimatedTaxes: 5 },
+      );
+      near(m.returns.totalReturn, 0.1);
+      assert.equal(m.totalDeposited, 1500);
+      assert.equal(m.gain, 100);
+      assert.equal(m.costs.total, 5);
+      assert.equal(m.maxDrawdown.depth, 0);
+    });
+
+    it('sin valoraciones, gain es null', () => {
+      assert.equal(computePortfolioMetrics([], []).gain, null);
+    });
+  });
+});
