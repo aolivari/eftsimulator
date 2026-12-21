@@ -35,10 +35,10 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | fusionada | — | [#42](https://github.com/aolivari/eftsimulator/pull/42) |
 | SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | fusionada | — | [#43](https://github.com/aolivari/eftsimulator/pull/43) |
 | SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | fusionada | — | [#44](https://github.com/aolivari/eftsimulator/pull/44) |
-| SBX-07 | Aportaciones mensuales y plan automático de referencia | sonet | SBX-03, SBX-04 | pendiente | — | — |
+| SBX-07 | Aportaciones mensuales y plan automático de referencia | carbon | SBX-03, SBX-04 | fusionada | — | [#47](https://github.com/aolivari/eftsimulator/pull/47) |
 | SBX-08 | Métricas de la cartera | sonet | SBX-03 | fusionada | — | [#45](https://github.com/aolivari/eftsimulator/pull/45) |
 | SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | fusionada | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
-| SBX-10 | API del sandbox: crear cartera y operar | opus | SBX-02, SBX-03, SBX-04, SBX-09 | pendiente | — | — |
+| SBX-10 | API del sandbox: crear cartera y operar | neon | SBX-02, SBX-03, SBX-04, SBX-09 | fusionada | — | [#48](https://github.com/aolivari/eftsimulator/pull/48) |
 | SBX-11 | Devengo al abrir: aportaciones, custodia y dividendos | sonet | SBX-06, SBX-07, SBX-10 | pendiente | — | — |
 | SBX-12 | Feature sandbox y alta de cartera | sonet | SBX-10 | pendiente | — | — |
 | SBX-13 | Pantalla "Mi cartera" | sonet | SBX-08, SBX-12 | pendiente | — | — |
@@ -520,6 +520,32 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **Operar más no suma ni resta puntos**: el recuento de operaciones no interviene en `evaluateCampaignScore` ni en `scoreCampaignPortfolio`.
 - **Desbloqueo secuencial**: `bestStarsByLevel(attempts)`, `buildCampaignProgress(bestStars, orderedLevelIds?)`, `isCampaignLevelUnlocked`, `nextUnlockedCampaignLevel` y `totalCampaignStars`. El nivel 1 está abierto de inicio; el nivel `N+1` exige que el nivel `N` esté desbloqueado y tenga `bestStars >= 1` (prefijo contiguo sin saltos).
 
+### SBX-10 · API del sandbox (`api/sandbox.ts`, `api/_sandbox/*`, `src/engine/sandbox/orders.ts`)
+- **Único endpoint**: `GET | POST /api/sandbox` con parámetro `action` (query o cuerpo JSON). Los módulos internos `api/_sandbox/{service,quotes,store}.ts` no consumen funciones serverless en Vercel (carpeta `_sandbox`). Compatible tanto con Vercel (`req.body` pre-parseado) como con `npm run dev` en `vite.config.ts` (stream `IncomingMessage`).
+- **Autenticación**: cabecera obligatoria `Authorization: Bearer <token>` validada en servidor con `supabase.auth.getUser(token)`; cualquier `userId` del cliente se ignora. Persistencia vía `SUPABASE_SERVICE_ROLE_KEY` llamando a las RPC `sandbox_create_portfolio` y `sandbox_append_operations` (SBX-09).
+- **Precio en servidor**: consulta Yahoo Finance por `yahooSymbol` de `SANDBOX_CATALOG`, redondea a 4 decimales, exige `currency === 'EUR'` y `price > 0` finito, e ignora cualquier precio o comisión del cliente. Con mercado cerrado devuelve el último cierre junto con `priceAsOf`, `marketState` e `isMarketOpen`.
+- **Órdenes puras (`src/engine/sandbox/orders.ts`)**: `quoteBrokerBuy` (resuelve por búsqueda binaria el punto fijo exacto `orderAmount(shares, price) + calculateOrderFee(...) <= budget` o valida `shares` exactas) y `quoteBrokerSell` (parcial o posición completa si se omite `shares`). Reutilizable en la previsualización de SBX-14.
+- **Acciones HTTP**:
+  - `create` (`POST`): `{ action: 'create', brokerId, initialCapital, monthlyContribution?, creationKey }` → `201` (o `200` si `creationKey` ya existía con `created: false`). Si el usuario ya tiene otra cartera `sandbox` activa con distinta `creationKey`, rechaza con `409 active_portfolio_exists` (para empezar de nuevo, SBX-17 archivará la activa).
+  - `state` / `get` (`GET` o `POST`): devuelve `{ ok: true, portfolio, operations, state, valuation, taxes, taxNote, accrual }` (o campos en `null` si aún no tiene cartera activa). Ejecuta antes el hook `accrueOnOpen` preparado para que SBX-11 conecte el devengo.
+  - `buy` (`POST`): `{ action: 'buy', ticker, shares | budget, idempotencyKey }` → `{ ok: true, duplicate, operation, priceInfo, portfolio, operations, state, valuation, taxes, taxNote, accrual }`.
+  - `sell` (`POST`): `{ action: 'sell', ticker, shares?, sellAll?, idempotencyKey }` → mismo formato que `buy`.
+  - `quote` (`GET` o `POST`): `{ action: 'quote', tickers }` (coma-separados en query o array en JSON) → `{ ok: true, quotes }` para que SBX-14 previsualice precios en EUR antes de confirmar.
+- **Errores**: `{ ok: false, code, error, reason }` en español (`401 unauthorized`, `400 invalid_* / insufficient_* / unknown_ticker`, `409 active_portfolio_exists`, `422 invalid_currency`, `502 price_unavailable`).
+
+### SBX-07 · Aportaciones mensuales y plan automático (`src/engine/sandbox/contributions.ts`, `src/engine/sandbox/benchmark.ts`)
+- **Aportaciones mensuales** (`contributions.ts`):
+  - `planContributions({ portfolioId, startedAt, asOf, monthlyContribution, existingOperations? })` → `{ operations: DepositOperation[], skippedKeys: string[], dueCount: number }`. Si `monthlyContribution <= 0`, devuelve `{ operations: [], skippedKeys: [], dueCount: 0 }`.
+  - **Inicio efectivo**: `resolvePortfolioStartedAt(portfolio, operations?)` toma `executedAt` de `initial-deposit` (`INITIAL_DEPOSIT_KEY`) si existe —imprescindible en la máquina del tiempo, donde `createdAt` es la hora real y `initial-deposit.executedAt` la simulada— y si no, `portfolio.createdAt`.
+  - **Calendario e idempotencia**: el primer vencimiento es al cumplirse 1 mes desde `startedAt` (`monthIndex = 1`), en UTC y anclado al día/hora de `startedAt` con ajuste a fin de mes sin deriva (`31 ene → 28/29 feb → 31 mar → 30 abr`; `contributionDueDate`, `dueContributionSchedule`). Cada vencimiento en `(startedAt, asOf]` lleva su `executedAt` real de vencimiento y la clave determinista `contribution:YYYY-MM` (`contributionIdempotencyKey`), en biyección 1:1 con `monthIndex`. SBX-11 puede pasar `existingOperations` en cada apertura y enviar `plan.operations` a `sandbox_append_operations`: abrir varias veces o tras meses sin entrar nunca duplica ingresos.
+- **Plan automático de referencia** (`benchmark.ts`):
+  - **Instrumento**: `BENCHMARK_TICKER = 'VWCE'` (`BENCHMARK_ETF`, verificado contra `SANDBOX_CATALOG`, `yahooSymbol: 'VWCE.DE'`, acumulación).
+  - **Construcción**: `buildBenchmarkFromOperations({ brokerId, userOperations, resolvePrice, asOf?, includeCustody?, feeOptions? })` y `buildBenchmark({ brokerId, deposits, resolvePrice, ... })` → `{ ticker, brokerId, operations, state, skippedBuys, deferredCustody }`. Replica todos los `deposit` en las mismas fechas e importes (`extractDeposits`), garantizando `benchmark.state.totalDeposited === userState.totalDeposited`. `operations` es un `LedgerOperation[]` 100 % válido para `deriveLedgerState` y sin saldo negativo en ningún paso.
+  - **Comisiones y decisión sobre Trade Republic**: cada compra usa `quoteBenchmarkBuy` (punto fijo exacto sobre `quoteBuy` + `calculateBenchmarkOrderFee`), dejando los céntimos sobrantes —o el ingreso entero si no cubre la comisión o falta precio— en efectivo para sumarse a la siguiente compra. Por defecto aplica `calculateOrderFee(brokerId, 'buy', amount)` de SBX-04 en todos los brókers (**incluido `1 €` por orden en `traderepublic`**), porque el usuario en el simulador solo dispone de órdenes individuales y así quien invierta pasivamente cada ingreso en `VWCE` en las mismas fechas empata exactamente a `0,00 €` con el benchmark (invariante necesario para la 3.ª estrella de SBX-20). Si algún llamador quiere simular `0 €` de Sparplan programado, existe la opción explícita `feeOptions.tradeRepublicSavingsPlanFree = true`. Al cierre de cada trimestre natural vencido `<= asOf` aplica `calculateCustodyForQuarter` + `limitCustodyToCash`.
+  - **Precios y series para SBX-11, SBX-16 y SBX-20**: `createPriceResolver(points, { fallbackToEarliest? })` resuelve el último cierre disponible `<= at`; `valueLedgerAt(operations, date, prices)` valora cualquier libro en un corte; `buildValuationSeries(operations, timeline)` y `valueBenchmarkSeries(benchmark, vwcePrices)` devuelven `{ points: LedgerValuationSnapshot[], hasMissingPrices }` donde cada punto extiende `ValuationPoint` (`{ date, value, cash, positionsValue, totalDeposited, missingPrices }`), listo para pintar las tres curvas de SBX-16 (cartera, plan automático y capital aportado) y para pasar `points` directamente a `computePortfolioMetrics` (SBX-08) en SBX-13 y SBX-20.
+
+
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
@@ -528,6 +554,20 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-20". El nivel `2008` arranca en `2008-03` (`2008-03..2009-12`, 22 meses) porque `ACWI` es `null` antes de `2008-03` en `series.json`. Las estrellas `1..3` son progresivas/acumulativas (3 estrellas exigen terminar, respetar `maxDrawdownLimit` e igualar o superar el valor final del plan automático) y `criteria` expone las 3 banderas individuales para SBX-24. SBX-21 debe usar `toPublicCampaignLevel` durante la partida y adjuntar `level.reveal` solo al terminar; SBX-25 reutiliza `CampaignLevelPublicMeta` (`kind: 'live'`, `durationDays`, `minAssetClasses`) y `scoreCampaignPortfolio`.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/types/sandbox.ts`, `src/engine/sandbox/scoring.ts` (nuevo), `api/_campaign/levels.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+### 2026-12-21 · SBX-10 · neon · en revisión
+- Hecho: endpoint único `api/sandbox.ts` con servicio desacoplado en `api/_sandbox/{service,quotes,store}.ts` (acciones `create`, `state`/`get`, `buy`, `sell` y `quote`), constructor puro de órdenes con comisión por bróker `src/engine/sandbox/orders.ts` (`quoteBrokerBuy`, `quoteBrokerSell`) y batería de 19 tests en `scripts/sandbox/sandbox.test.ts` (141 en total, todos en verde).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-10". Una sola cartera `sandbox` activa por usuario (`409 active_portfolio_exists`); punto de extensión `accrueOnOpen` listo para SBX-11; `quote` y `quoteBrokerBuy`/`quoteBrokerSell` listos para SBX-14.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `api/sandbox.ts` (nuevo), `api/_sandbox/service.ts` (nuevo), `api/_sandbox/quotes.ts` (nuevo), `api/_sandbox/store.ts` (nuevo), `src/engine/sandbox/orders.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`.
+
+### 2026-12-21 · SBX-07 · carbon · en revisión
+- Hecho: `src/engine/sandbox/contributions.ts` (calendario mensual determinista en UTC con ajuste de fin de mes/bisiestos, `executedAt` real de cada vencimiento e idempotencia `contribution:YYYY-MM`) y `src/engine/sandbox/benchmark.ts` (cartera sombra pura en `VWCE` con los mismos ingresos, fechas, comisiones y custodia del mismo `brokerId`, efectivo sobrante acumulado sin saldo negativo y funciones de valoración puntual y serie temporal). 13 tests nuevos en `scripts/sandbox/sandbox.test.ts` (135 en total, todos en verde).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-07". SBX-11 usa `resolvePortfolioStartedAt` + `planContributions` en el devengo al abrir; SBX-16 usa `buildBenchmarkFromOperations`, `createPriceResolver`, `buildValuationSeries` y `valueBenchmarkSeries`; SBX-20 reutiliza `buildBenchmark`/`buildBenchmarkFromOperations` (con `validateCatalog: false` si usa ticker sintético de clase de activo o con `VWCE` directo) y `valueBenchmarkSeries` + `computePortfolioMetrics` para evaluar la 3.ª estrella.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/engine/sandbox/contributions.ts` (nuevo), `src/engine/sandbox/benchmark.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+
 
 ### 2026-12-21 · SBX-08 · sonet · en revisión
 - Hecho: `src/engine/sandbox/metrics.ts` con rentabilidad ponderada por tiempo (la aportación no cuenta como ganancia), máxima caída sobre esa serie y costes acumulados (comisiones, custodia, impuestos estimados). 16 tests nuevos en `scripts/sandbox/sandbox.test.ts` (82 en total, todos verdes).

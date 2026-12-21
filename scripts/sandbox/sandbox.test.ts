@@ -1104,6 +1104,1579 @@ describe('SBX-08 · Métricas de la cartera', () => {
   });
 });
 
+// ─── SBX-07 · Aportaciones mensuales y plan automático de referencia ─────────
+
+const contributions = await import('../../src/engine/sandbox/contributions.ts');
+const {
+  INITIAL_DEPOSIT_KEY,
+  contributionDueDate,
+  contributionIdempotencyKey,
+  contributionPeriod,
+  dueContributionSchedule,
+  planContributions,
+  resolvePortfolioStartedAt,
+} = contributions;
+
+const benchmarkModule = await import('../../src/engine/sandbox/benchmark.ts');
+const {
+  BENCHMARK_ETF,
+  BENCHMARK_TICKER,
+  buildBenchmark,
+  buildBenchmarkFromOperations,
+  buildValuationSeries,
+  calculateBenchmarkOrderFee,
+  createPriceResolver,
+  extractDeposits,
+  quoteBenchmarkBuy,
+  valueBenchmarkSeries,
+  valueLedgerAt,
+} = benchmarkModule;
+
+const catalogModule = await import('../../src/data/sandboxCatalog.ts');
+const { isSandboxTicker } = catalogModule;
+
+describe('SBX-07 · Aportaciones mensuales y plan automático de referencia', () => {
+  describe('Aportaciones mensuales (contributions.ts)', () => {
+    it('varios meses sin abrir: genera todas las atrasadas con su executedAt real y es idempotente al reevaluar', () => {
+      const startedAt = '2026-01-15T10:30:00.000Z';
+      const initialOp: DepositOperation = {
+        id: 'init-1',
+        portfolioId: 'p-sbx',
+        executedAt: startedAt,
+        idempotencyKey: INITIAL_DEPOSIT_KEY,
+        type: 'deposit',
+        amount: 10000,
+      };
+
+      // El usuario no abre la cartera durante más de 6 meses (hasta el 25 de julio).
+      const firstOpen = planContributions({
+        portfolioId: 'p-sbx',
+        startedAt,
+        asOf: '2026-07-25T18:00:00.000Z',
+        monthlyContribution: 300,
+        existingOperations: [initialOp],
+      });
+
+      assert.equal(firstOpen.dueCount, 6);
+      assert.equal(firstOpen.skippedKeys.length, 0);
+      assert.deepEqual(
+        firstOpen.operations.map((op) => [op.idempotencyKey, op.executedAt, op.amount]),
+        [
+          ['contribution:2026-02', '2026-02-15T10:30:00.000Z', 300],
+          ['contribution:2026-03', '2026-03-15T10:30:00.000Z', 300],
+          ['contribution:2026-04', '2026-04-15T10:30:00.000Z', 300],
+          ['contribution:2026-05', '2026-05-15T10:30:00.000Z', 300],
+          ['contribution:2026-06', '2026-06-15T10:30:00.000Z', 300],
+          ['contribution:2026-07', '2026-07-15T10:30:00.000Z', 300],
+        ],
+      );
+
+      let ledgerOps: LedgerOperation[] = [initialOp, ...firstOpen.operations];
+      assert.equal(derive(ledgerOps).totalDeposited, 10000 + 6 * 300);
+
+      // Reabrir dos veces el mismo día o días después antes del siguiente mes no duplica nada.
+      const secondOpen = planContributions({
+        portfolioId: 'p-sbx',
+        startedAt,
+        asOf: '2026-08-15T10:29:59.999Z',
+        monthlyContribution: 300,
+        existingOperations: ledgerOps,
+      });
+      assert.equal(secondOpen.operations.length, 0);
+      assert.equal(secondOpen.skippedKeys.length, 6);
+      assert.equal(secondOpen.dueCount, 6);
+
+      // Un milisegundo después, al cumplirse agosto y septiembre, solo añade las 2 nuevas.
+      const thirdOpen = planContributions({
+        portfolioId: 'p-sbx',
+        startedAt,
+        asOf: '2026-09-20T09:00:00.000Z',
+        monthlyContribution: 300,
+        existingOperations: ledgerOps,
+      });
+      assert.deepEqual(
+        thirdOpen.operations.map((op) => op.idempotencyKey),
+        ['contribution:2026-08', 'contribution:2026-09'],
+      );
+      assert.equal(thirdOpen.skippedKeys.length, 6);
+      ledgerOps = [...ledgerOps, ...thirdOpen.operations];
+      assert.equal(derive(ledgerOps).totalDeposited, 10000 + 8 * 300);
+
+      // Intentar forzar una operación ya existente en appendOperation también se rechaza por clave.
+      expectReject(appendOperation(ledgerOps, firstOpen.operations[0]), 'duplicate');
+    });
+
+    it('alta en día 31 y años bisiestos: ajusta fin de mes sin arrastrar el día 28 a los meses siguientes', () => {
+      // 2024 es bisiesto (febrero 29 días); 2025 no (febrero 28 días).
+      const leapStart = '2024-01-31T08:15:00.000Z';
+      const schedule = dueContributionSchedule({
+        startedAt: leapStart,
+        asOf: '2025-03-31T08:15:00.000Z',
+      });
+
+      assert.equal(schedule.length, 14);
+      assert.equal(schedule[0].dueAt, '2024-02-29T08:15:00.000Z');
+      assert.equal(schedule[0].idempotencyKey, 'contribution:2024-02');
+      assert.equal(schedule[1].dueAt, '2024-03-31T08:15:00.000Z');
+      assert.equal(schedule[2].dueAt, '2024-04-30T08:15:00.000Z');
+      assert.equal(schedule[3].dueAt, '2024-05-31T08:15:00.000Z');
+      // Mes 13 = febrero de 2025 (no bisiesto → día 28), mes 14 = marzo 2025 (vuelve al 31).
+      assert.equal(schedule[12].dueAt, '2025-02-28T08:15:00.000Z');
+      assert.equal(schedule[13].dueAt, '2025-03-31T08:15:00.000Z');
+
+      // Alta el 29 de febrero en año bisiesto: 28 feb en años normales y 29 feb cuatro años después.
+      const feb29 = '2024-02-29T12:00:00.000Z';
+      assert.equal(contributionDueDate(feb29, 12), '2025-02-28T12:00:00.000Z');
+      assert.equal(contributionDueDate(feb29, 48), '2028-02-29T12:00:00.000Z');
+    });
+
+    it('normaliza fechas con huso horario a UTC sin duplicar meses', () => {
+      // 2026-02-01T00:30:00+02:00 equivale a 2026-01-31T22:30:00.000Z (enero en UTC).
+      const plan = planContributions({
+        portfolioId: 'p-tz',
+        startedAt: '2026-02-01T00:30:00+02:00',
+        asOf: '2026-03-31T22:30:00.000Z',
+        monthlyContribution: 150.5,
+      });
+      assert.deepEqual(
+        plan.operations.map((o) => [o.idempotencyKey, o.executedAt]),
+        [
+          ['contribution:2026-02', '2026-02-28T22:30:00.000Z'],
+          ['contribution:2026-03', '2026-03-31T22:30:00.000Z'],
+        ],
+      );
+    });
+
+    it('monthlyContribution <= 0 o asOf anterior al primer mes no generan aportaciones', () => {
+      const base = {
+        portfolioId: 'p-zero',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        asOf: '2026-12-31T00:00:00.000Z',
+      };
+      assert.deepEqual(planContributions({ ...base, monthlyContribution: 0 }), {
+        operations: [],
+        skippedKeys: [],
+        dueCount: 0,
+      });
+      assert.deepEqual(planContributions({ ...base, monthlyContribution: -100 }), {
+        operations: [],
+        skippedKeys: [],
+        dueCount: 0,
+      });
+      assert.deepEqual(
+        planContributions({
+          portfolioId: 'p-early',
+          startedAt: '2026-03-10T10:00:00.000Z',
+          asOf: '2026-03-10T10:00:00.000Z',
+          monthlyContribution: 250,
+        }).operations,
+        [],
+      );
+      assert.deepEqual(
+        dueContributionSchedule({
+          startedAt: '2026-03-10T10:00:00.000Z',
+          asOf: '2026-02-01T00:00:00.000Z',
+        }),
+        [],
+      );
+    });
+
+    it('resolvePortfolioStartedAt prioriza executedAt de initial-deposit (máquina del tiempo) sobre createdAt', () => {
+      const portfolio = { createdAt: '2026-12-21T16:00:00.000Z' };
+      const simulatedInit: DepositOperation = {
+        id: 'op-init',
+        portfolioId: 'p-camp',
+        executedAt: '2008-03-01T00:00:00.000Z',
+        idempotencyKey: INITIAL_DEPOSIT_KEY,
+        type: 'deposit',
+        amount: 10000,
+      };
+      assert.equal(resolvePortfolioStartedAt(portfolio, [simulatedInit]), '2008-03-01T00:00:00.000Z');
+      assert.equal(resolvePortfolioStartedAt(portfolio, []), '2026-12-21T16:00:00.000Z');
+    });
+
+    it('rechaza fechas o importes con formato inválido', () => {
+      assert.throws(() => contributionPeriod('fecha-mala'));
+      assert.throws(() => contributionIdempotencyKey('2026-13'));
+      assert.throws(() => contributionDueDate('2026-01-01T00:00:00.000Z', 0));
+      assert.throws(() =>
+        planContributions({
+          portfolioId: 'p1',
+          startedAt: 'no-iso',
+          asOf: '2026-05-01T00:00:00.000Z',
+          monthlyContribution: 100,
+        }),
+      );
+      assert.throws(() =>
+        planContributions({
+          portfolioId: 'p1',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          asOf: '2026-05-01T00:00:00.000Z',
+          monthlyContribution: 100.123,
+        }),
+      );
+      assert.throws(() =>
+        planContributions({
+          portfolioId: 'p1',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          asOf: '2026-05-01T00:00:00.000Z',
+          monthlyContribution: Number.NaN,
+        }),
+      );
+    });
+  });
+
+  describe('Plan automático de referencia en VWCE (benchmark.ts)', () => {
+    const priceSeries = [
+      { date: '2026-01-15T00:00:00.000Z', price: 120.0 },
+      { date: '2026-02-15T00:00:00.000Z', price: 125.5 },
+      { date: '2026-03-15T00:00:00.000Z', price: 118.25 },
+      { date: '2026-04-01T00:00:00.000Z', price: 121.0 },
+      { date: '2026-04-15T00:00:00.000Z', price: 124.8 },
+    ];
+    const resolvePrice = createPriceResolver(priceSeries);
+
+    it('el ETF de referencia es VWCE y pertenece al catálogo cerrado SANDBOX_CATALOG', () => {
+      assert.equal(BENCHMARK_TICKER, 'VWCE');
+      assert.equal(BENCHMARK_ETF.ticker, 'VWCE');
+      assert.equal(BENCHMARK_ETF.assetClass, 'global_equity');
+      assert.equal(BENCHMARK_ETF.dividendPolicy, 'acc');
+      assert.ok(isSandboxTicker(BENCHMARK_TICKER));
+    });
+
+    it('construye un libro válido en VWCE para todos los brókers con comisiones exactas y sin saldo negativo', () => {
+      const startedAt = '2026-01-15T10:00:00.000Z';
+      const initial: DepositOperation = {
+        id: INITIAL_DEPOSIT_KEY,
+        portfolioId: 'p1',
+        executedAt: startedAt,
+        idempotencyKey: INITIAL_DEPOSIT_KEY,
+        type: 'deposit',
+        amount: 10000,
+      };
+      const monthly = planContributions({
+        portfolioId: 'p1',
+        startedAt,
+        asOf: '2026-04-15T10:00:00.000Z',
+        monthlyContribution: 300,
+      });
+      const userDeposits = [initial, ...monthly.operations];
+
+      const brokers = ['traderepublic', 'myinvestor', 'ing_active', 'ing_inactive', 'traditional_bank'] as const;
+      for (const brokerId of brokers) {
+        const bm = buildBenchmarkFromOperations({
+          brokerId,
+          userOperations: userDeposits,
+          resolvePrice,
+          asOf: '2026-04-20T00:00:00.000Z',
+        });
+
+        // El libro completo es aceptado por deriveLedgerState con validación de catálogo cerrado.
+        const check = deriveLedgerState(bm.operations, { isKnownTicker: isSandboxTicker });
+        assert.ok(check.ok, check.ok ? '' : `${brokerId}: ${check.reason}`);
+        assert.deepEqual(check.state, bm.state);
+
+        // Equivalencia exacta de ingresos aportados.
+        assert.equal(bm.state.totalDeposited, 10900);
+        assert.ok(bm.state.cash >= 0, `${brokerId}: efectivo negativo`);
+
+        // Todas las compras son de VWCE y su comisión coincide al céntimo con calculateOrderFee.
+        const buys = bm.operations.filter((op): op is BuyOperation => op.type === 'buy');
+        assert.equal(buys.length, 4);
+        for (const b of buys) {
+          assert.equal(b.ticker, 'VWCE');
+          assert.equal(b.fee, calculateOrderFee(brokerId, 'buy', b.amount));
+        }
+      }
+
+      // Verifica diferencias reales de costes entre brókers:
+      const tr = buildBenchmarkFromOperations({ brokerId: 'traderepublic', userOperations: userDeposits, resolvePrice });
+      const trFree = buildBenchmarkFromOperations({
+        brokerId: 'traderepublic',
+        userOperations: userDeposits,
+        resolvePrice,
+        feeOptions: { tradeRepublicSavingsPlanFree: true },
+      });
+      const bank = buildBenchmarkFromOperations({
+        brokerId: 'traditional_bank',
+        userOperations: userDeposits,
+        resolvePrice,
+      });
+      const ingActive = buildBenchmarkFromOperations({
+        brokerId: 'ing_active',
+        userOperations: userDeposits,
+        resolvePrice,
+      });
+      const ingInactive = buildBenchmarkFromOperations({
+        brokerId: 'ing_inactive',
+        userOperations: userDeposits,
+        resolvePrice,
+      });
+
+      assert.equal(tr.state.totalFees, 4); // 4 órdenes × 1 €
+      assert.equal(trFree.state.totalFees, 0); // opción explícita Sparplan 0 €
+      assert.equal(bank.state.totalFees, 48); // 4 órdenes × 12 €
+      assert.equal(ingActive.state.totalCustody, 0); // operó en T1 → 0 € custodia
+      // ing_inactive genera 4,84 € de custodia al cierre de T1, limitada al efectivo sobrante tras marzo.
+      assert.ok(roundEur(ingInactive.state.totalCustody + ingInactive.deferredCustody) === 4.84);
+    });
+
+    it('equivalencia exacta con la cartera del usuario: mismos ingresos y empate a 0,00 € si compra VWCE en las mismas fechas', () => {
+      const t0 = '2026-01-15T10:00:00.000Z';
+      const t1 = '2026-02-15T10:00:00.000Z';
+
+      // Usuario que compra otros ETFs, vende y deja liquidez: totalDeposited debe ser idéntico al benchmark.
+      const activeUserOps: LedgerOperation[] = [
+        { id: 'd0', portfolioId: 'u1', executedAt: t0, idempotencyKey: 'initial-deposit', type: 'deposit', amount: 5000 },
+        { ...buy('SXR8', 5, 500, calculateOrderFee('myinvestor', 'buy', 2500)), executedAt: t0 },
+        { id: 'd1', portfolioId: 'u1', executedAt: t1, idempotencyKey: 'contribution:2026-02', type: 'deposit', amount: 400 },
+        { ...sell('SXR8', 2, 520, calculateOrderFee('myinvestor', 'sell', 1040)), executedAt: t1 },
+      ];
+      const userState = derive(activeUserOps);
+      const bmForActive = buildBenchmarkFromOperations({
+        brokerId: 'myinvestor',
+        userOperations: activeUserOps,
+        resolvePrice,
+      });
+      assert.equal(bmForActive.state.totalDeposited, userState.totalDeposited);
+      assert.equal(extractDeposits(bmForActive.operations).length, 2);
+
+      // Usuario disciplinado que invierte cada ingreso disponible en VWCE en las mismas fechas con el mismo bróker:
+      // debe empatar al céntimo con el benchmark (requisito de la 3.ª estrella en SBX-20).
+      const passiveOps: LedgerOperation[] = [];
+      let passiveState = createEmptyState();
+      const schedule: [string, number][] = [
+        [t0, 10000],
+        [t1, 300],
+      ];
+      for (let idx = 0; idx < schedule.length; idx++) {
+        const [dt, amt] = schedule[idx];
+        const dep: DepositOperation = {
+          id: `pd-${idx}`,
+          portfolioId: 'u2',
+          executedAt: dt,
+          idempotencyKey: `pd-${idx}`,
+          type: 'deposit',
+          amount: amt,
+        };
+        passiveOps.push(dep);
+        passiveState = derive(passiveOps);
+        const p = resolvePrice(dt)!;
+        const q = quoteBenchmarkBuy(passiveState, { brokerId: 'traderepublic', price: p });
+        assert.ok(q.ok);
+        passiveOps.push({
+          id: `pb-${idx}`,
+          portfolioId: 'u2',
+          executedAt: dt,
+          idempotencyKey: `pb-${idx}`,
+          type: 'buy',
+          ticker: 'VWCE',
+          shares: q.quote.shares,
+          price: q.quote.price,
+          amount: q.quote.amount,
+          fee: q.quote.fee,
+        });
+        passiveState = derive(passiveOps);
+      }
+
+      const bmForPassive = buildBenchmarkFromOperations({
+        brokerId: 'traderepublic',
+        userOperations: passiveOps,
+        resolvePrice,
+      });
+      assert.equal(bmForPassive.state.cash, passiveState.cash);
+      assert.equal(bmForPassive.state.totalFees, passiveState.totalFees);
+      assert.equal(bmForPassive.state.positions[0].shares, passiveState.positions[0].shares);
+      const userVal = valuePositions(passiveState, { VWCE: 130 }).totalValue;
+      const bmVal = valuePositions(bmForPassive.state, { VWCE: 130 }).totalValue;
+      assert.equal(userVal, bmVal);
+    });
+
+    it('aportación pequeña que no cubre comisión o fecha sin precio: acumula en efectivo sin saldo negativo y compra en la siguiente', () => {
+      // Banca tradicional cobra 12 € por compra: dos aportaciones de 10 € no alcanzan la primera vez, pero sí la segunda (20 €).
+      const bmSmall = buildBenchmark({
+        brokerId: 'traditional_bank',
+        deposits: [
+          { amount: 10, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'm1' },
+          { amount: 10, executedAt: '2026-02-15T10:00:00.000Z', idempotencyKey: 'm2' },
+        ],
+        resolvePrice,
+      });
+      assert.equal(bmSmall.skippedBuys.length, 1);
+      assert.equal(bmSmall.skippedBuys[0].reason, 'insufficient_cash');
+      assert.equal(bmSmall.skippedBuys[0].availableCash, 10);
+      const buys = bmSmall.operations.filter((op) => op.type === 'buy');
+      assert.equal(buys.length, 1);
+      assert.equal(buys[0].executedAt, '2026-02-15T10:00:00.000Z');
+      assert.ok(bmSmall.state.cash >= 0);
+      assert.equal(bmSmall.state.totalDeposited, 20);
+      assert.equal(bmSmall.state.totalFees, 12);
+
+      // Si el primer ingreso ocurre antes del primer precio disponible, reserva el efectivo e invierte todo en el segundo.
+      const bmMissingPrice = buildBenchmark({
+        brokerId: 'myinvestor',
+        deposits: [
+          { amount: 500, executedAt: '2026-01-05T10:00:00.000Z', idempotencyKey: 'early' },
+          { amount: 300, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'on-price' },
+        ],
+        resolvePrice,
+      });
+      assert.equal(bmMissingPrice.skippedBuys.length, 1);
+      assert.equal(bmMissingPrice.skippedBuys[0].reason, 'missing_price');
+      const mergedBuy = bmMissingPrice.operations.find((op): op is BuyOperation => op.type === 'buy');
+      assert.ok(mergedBuy);
+      // En la segunda fecha invierte los 800 € acumulados (menos 0,12 % de comisión).
+      assert.ok(mergedBuy.amount > 798);
+      assert.ok(bmMissingPrice.state.cash >= 0);
+    });
+
+    it('valora puntualmente y construye series temporales listas para SBX-16 y computePortfolioMetrics (SBX-08)', () => {
+      const bm = buildBenchmark({
+        brokerId: 'traderepublic',
+        deposits: [
+          { amount: 1000, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'initial-deposit' },
+          { amount: 200, executedAt: '2026-02-15T10:00:00.000Z', idempotencyKey: 'contribution:2026-02' },
+        ],
+        resolvePrice,
+      });
+
+      const snapJan = valueLedgerAt(bm.operations, '2026-01-20T00:00:00.000Z', { VWCE: 120 });
+      assert.equal(snapJan.totalDeposited, 1000);
+      assert.equal(snapJan.value, 999); // 1.000 € − 1 € de comisión al mismo precio de 120 €
+
+      const series = valueBenchmarkSeries(bm, [
+        { date: '2026-01-15T23:59:59.000Z', price: 120 },
+        { date: '2026-02-15T23:59:59.000Z', price: 132 }, // +10 % sobre VWCE antes del segundo ingreso
+      ]);
+      assert.equal(series.hasMissingPrices, false);
+      assert.equal(series.points.length, 2);
+      assert.equal(series.points[0].totalDeposited, 1000);
+      assert.equal(series.points[1].totalDeposited, 1200);
+
+      // Compatible directamente con computePortfolioMetrics (SBX-08).
+      const bmMetrics = computePortfolioMetrics(bm.operations, series.points);
+      assert.equal(bmMetrics.totalDeposited, 1200);
+      assert.equal(bmMetrics.costs.fees, 2);
+      assert.ok(bmMetrics.returns.totalReturn > 0.09);
+
+      // buildValuationSeries también funciona aunque las operaciones no vengan en orden cronológico estricto.
+      const outOfOrder: LedgerOperation[] = [
+        { id: 'd2', portfolioId: 'p', executedAt: '2026-02-10T00:00:00.000Z', idempotencyKey: 'd2', type: 'deposit', amount: 500 },
+        { id: 'd1', portfolioId: 'p', executedAt: '2026-01-10T00:00:00.000Z', idempotencyKey: 'd1', type: 'deposit', amount: 1000 },
+      ];
+      const ooSeries = buildValuationSeries(outOfOrder, [
+        { date: '2026-01-15T00:00:00.000Z', prices: {} },
+        { date: '2026-02-15T00:00:00.000Z', prices: {} },
+      ]);
+      assert.deepEqual(ooSeries.points.map((p) => p.value), [1000, 1500]);
+    });
+
+    it('ajusta al céntimo la comisión proporcional en bordes de redondeo y devenga custodia por inactividad sin aportaciones', () => {
+      // Borde de redondeo en ING: sobre 5,01 € la comisión estimada sería 3,01 €, pero sobre el importe real (2,01 €) es 3,00 €.
+      const s501 = derive([{ ...deposit(5.01), executedAt: '2026-01-15T10:00:00.000Z' }]);
+      const qIng = quoteBenchmarkBuy(s501, { brokerId: 'ing_active', price: 1 });
+      assert.ok(qIng.ok);
+      assert.equal(qIng.quote.amount, 2.01);
+      assert.equal(qIng.quote.fee, 3.0);
+      assert.equal(qIng.quote.cashAfter, 0);
+
+      // Cartera sin aportación mensual en ING Plan Activo: T1 paga 0 € de custodia (compró en enero),
+      // T2 no opera y devenga 4,84 € de custodia al cierre de junio (limitada al efectivo sobrante + aplazada).
+      const bmNoMonthly = buildBenchmark({
+        brokerId: 'ing_active',
+        deposits: [{ amount: 10000, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'initial-deposit' }],
+        resolvePrice,
+        asOf: '2026-07-05T00:00:00.000Z',
+      });
+      assert.ok(deriveLedgerState(bmNoMonthly.operations, { isKnownTicker: isSandboxTicker }).ok);
+      assert.ok(bmNoMonthly.state.cash >= 0);
+      assert.equal(roundEur(bmNoMonthly.state.totalCustody + bmNoMonthly.deferredCustody), 4.84);
+    });
+
+    it('rechaza brókers desconocidos o tickers fuera del catálogo', () => {
+      assert.throws(() => calculateBenchmarkOrderFee('broker_falso', 100), /desconocido/);
+      assert.throws(() =>
+        buildBenchmark({
+          brokerId: 'traderepublic',
+          deposits: [{ amount: 100, executedAt: '2026-01-15T10:00:00.000Z' }],
+          resolvePrice,
+          ticker: 'TQQQ',
+        }),
+      );
+    });
+  });
+});
+
+// ─── SBX-10 · API del sandbox: crear cartera y operar ────────────────────────
+
+import { Readable } from 'node:stream';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type {
+  AppendOperationsRpcInput,
+  CreatePortfolioRpcInput,
+  PortfolioRecord,
+  SandboxStore,
+} from '../../api/_sandbox/store.ts';
+import type {
+  SandboxOperationRow,
+  SandboxPortfolioRow,
+} from '../../api/_sandbox/mappers.ts';
+import type { YahooQuoteLike } from '../../api/_sandbox/quotes.ts';
+import type {
+  SandboxApiErrorBody,
+  SandboxCreateResponseBody,
+  SandboxOrderResponseBody,
+  SandboxQuoteResponseBody,
+  SandboxStateResponseBody,
+} from '../../api/_sandbox/service.ts';
+
+const ordersModule = await import('../../src/engine/sandbox/orders.ts');
+const { quoteBrokerBuy, quoteBrokerSell } = ordersModule;
+
+const quotesApiModule = await import('../../api/_sandbox/quotes.ts');
+const { createYahooQuoteProvider, parseYahooMarketTime, validateYahooEurQuote } = quotesApiModule;
+
+const mappersModule = await import('../../api/_sandbox/mappers.ts');
+const { mapOperationRow, mapPortfolioRow, sortOperationRows, toRpcOperationPayload } = mappersModule;
+
+const serviceModule = await import('../../api/_sandbox/service.ts');
+const { handleSandboxRequest } = serviceModule;
+
+const sandboxApiModule = await import('../../api/sandbox.ts');
+const { createSandboxHandler } = sandboxApiModule;
+
+const { getSandboxEtf } = catalogModule;
+
+/**
+ * Doble en memoria de `SandboxStore` que replica las tablas `sandbox_portfolios` y
+ * `sandbox_operations` (guardando importes como cadenas decimales como PostgREST) y las
+ * garantías de las funciones SQL `sandbox_create_portfolio` y `sandbox_append_operations`.
+ */
+function createInMemorySandboxStore(tokens: Readonly<Record<string, string>> = { 'tok-ana': 'user-ana', 'tok-luis': 'user-luis' }) {
+  let idSeq = 0;
+  const nextUuid = (prefix: string) => `${prefix}-${++idSeq}`;
+  const portfolioRows: SandboxPortfolioRow[] = [];
+  const operationRows: SandboxOperationRow[] = [];
+
+  const store: SandboxStore & {
+    portfolioRows: SandboxPortfolioRow[];
+    operationRows: SandboxOperationRow[];
+    archivePortfolio: (portfolioId: string) => void;
+  } = {
+    portfolioRows,
+    operationRows,
+    archivePortfolio(portfolioId: string) {
+      const row = portfolioRows.find((r) => r.id === portfolioId);
+      if (row) row.status = 'archived';
+    },
+
+    async verifyAccessToken(token: string) {
+      const userId = tokens[token];
+      return userId ? { userId } : null;
+    },
+
+    async findActivePortfolio(userId: string, mode) {
+      const found = [...portfolioRows]
+        .reverse()
+        .find((r) => r.user_id === userId && r.mode === mode && r.status === 'active');
+      return found ? mapPortfolioRow(found) : null;
+    },
+
+    async findPortfolioById(userId: string, portfolioId: string): Promise<PortfolioRecord | null> {
+      const found = portfolioRows.find((r) => r.user_id === userId && r.id === portfolioId);
+      return found ? mapPortfolioRow(found) : null;
+    },
+
+    async findPortfolioByCreationKey(userId: string, creationKey: string): Promise<PortfolioRecord | null> {
+      const found = portfolioRows.find((r) => r.user_id === userId && r.creation_key === creationKey);
+      return found ? mapPortfolioRow(found) : null;
+    },
+
+    async listOperations(userId: string, portfolioId: string) {
+      const rows = operationRows.filter((r) => r.user_id === userId && r.portfolio_id === portfolioId);
+      return sortOperationRows(rows).map(mapOperationRow);
+    },
+
+    async createPortfolio(input: CreatePortfolioRpcInput) {
+      const existing = portfolioRows.find(
+        (r) => r.user_id === input.userId && r.creation_key === input.creationKey,
+      );
+      if (existing) {
+        return { ok: true, portfolioId: existing.id, created: false };
+      }
+
+      if (
+        input.initialCapital < 0 ||
+        input.initialCapital !== roundEur(input.initialCapital) ||
+        input.monthlyContribution < 0 ||
+        input.monthlyContribution !== roundEur(input.monthlyContribution)
+      ) {
+        return {
+          ok: false,
+          code: 'invalid_portfolio',
+          reason: 'El capital y la aportación deben tener como máximo 2 decimales.',
+        };
+      }
+
+      const id = nextUuid('port');
+      portfolioRows.push({
+        id,
+        user_id: input.userId,
+        mode: input.mode,
+        broker_id: input.brokerId,
+        // Guardado como string decimal para verificar el mapeo PostgREST -> number
+        initial_capital: input.initialCapital.toFixed(2),
+        monthly_contribution: input.monthlyContribution.toFixed(2),
+        level: input.level ?? null,
+        simulated_month: input.simulatedMonth ?? null,
+        status: 'active',
+        creation_key: input.creationKey,
+        created_at: input.startedAt,
+      });
+
+      if (input.initialCapital > 0) {
+        operationRows.push({
+          id: nextUuid('op-db'),
+          portfolio_id: id,
+          user_id: input.userId,
+          type: 'deposit',
+          executed_at: input.startedAt,
+          idempotency_key: 'initial-deposit',
+          ticker: null,
+          shares: null,
+          price: null,
+          amount: input.initialCapital.toFixed(2),
+          fee: '0.00',
+          withholding: null,
+          net_amount: null,
+          ex_date: null,
+          created_at: input.startedAt,
+        });
+      }
+
+      return { ok: true, portfolioId: id, created: true };
+    },
+
+    async appendOperations(input: AppendOperationsRpcInput) {
+      const portfolio = portfolioRows.find((r) => r.id === input.portfolioId && r.user_id === input.userId);
+      if (!portfolio) {
+        return {
+          ok: false,
+          code: 'portfolio_not_found',
+          reason: 'La cartera no existe o no es tuya.',
+          idempotencyKey: null,
+        };
+      }
+      if (portfolio.status !== 'active') {
+        return {
+          ok: false,
+          code: 'portfolio_not_active',
+          reason: 'La cartera está cerrada y no admite operaciones.',
+          idempotencyKey: null,
+        };
+      }
+
+      const currentOps = await store.listOperations(input.userId, input.portfolioId);
+      let derived = deriveLedgerState(currentOps);
+      if (!derived.ok) {
+        return { ok: false, code: derived.code, reason: derived.reason, idempotencyKey: null };
+      }
+
+      const staged: SandboxOperationRow[] = [];
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+
+      for (const op of input.operations) {
+        const payload = toRpcOperationPayload(op);
+        const already = operationRows.some(
+          (r) => r.portfolio_id === input.portfolioId && r.idempotency_key === payload.idempotencyKey,
+        );
+        if (already) {
+          duplicates.push(payload.idempotencyKey);
+          continue;
+        }
+
+        // Comprobación estricta de decimales como en `sandbox_append_operations` (schema.sql)
+        if (payload.amount !== roundEur(payload.amount) || (payload.fee ?? 0) !== roundEur(payload.fee ?? 0)) {
+          return {
+            ok: false,
+            code: 'invalid_amount',
+            reason: 'El importe debe tener como máximo 2 decimales.',
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+        if (
+          (payload.type === 'buy' || payload.type === 'sell') &&
+          (payload.shares !== roundShares(payload.shares ?? 0) || payload.price !== roundShares(payload.price ?? 0))
+        ) {
+          return {
+            ok: false,
+            code: 'invalid_shares',
+            reason: 'Las participaciones y el precio deben tener como máximo 4 decimales.',
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+
+        const newId = nextUuid('op-db');
+        const row: SandboxOperationRow = {
+          id: newId,
+          portfolio_id: input.portfolioId,
+          user_id: input.userId,
+          type: payload.type,
+          executed_at: payload.executedAt,
+          idempotency_key: payload.idempotencyKey,
+          ticker: payload.ticker ?? null,
+          shares: payload.shares !== undefined ? payload.shares.toFixed(4) : null,
+          price: payload.price !== undefined ? payload.price.toFixed(4) : null,
+          amount: payload.amount.toFixed(2),
+          fee: (payload.fee ?? 0).toFixed(2),
+          withholding: payload.withholding !== undefined ? payload.withholding.toFixed(4) : null,
+          net_amount: payload.netAmount !== undefined ? payload.netAmount.toFixed(2) : null,
+          ex_date: payload.exDate ?? null,
+          created_at: payload.executedAt,
+        };
+
+        const mapped = mapOperationRow(row);
+        const applied = applyOperation(derived.state, mapped);
+        if (!applied.ok) {
+          return {
+            ok: false,
+            code: applied.code,
+            reason: applied.reason,
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+        derived = { ok: true, state: applied.state };
+        staged.push(row);
+        inserted.push({ id: newId, idempotencyKey: payload.idempotencyKey });
+      }
+
+      operationRows.push(...staged);
+      return { ok: true, cash: derived.state.cash, inserted, duplicates };
+    },
+  };
+
+  return store;
+}
+
+describe('SBX-10 · API del sandbox: crear cartera y operar', () => {
+  const NOW = '2026-12-21T11:30:00.000Z';
+  const CLOSE_TIME = '2026-12-18T16:35:12.000Z';
+
+  function makeQuotes(table: Record<string, YahooQuoteLike | Error>) {
+    const requestedSymbols: string[] = [];
+    const provider = createYahooQuoteProvider(async (yahooSymbol) => {
+      requestedSymbols.push(yahooSymbol);
+      const entry = table[yahooSymbol];
+      if (entry instanceof Error) throw entry;
+      return entry ?? null;
+    });
+    return { provider, requestedSymbols };
+  }
+
+  describe('Validación pura de cotizaciones EUR y mapeadores DB', () => {
+    it('acepta cotización en EUR, redondea el precio a 4 decimales y extrae fecha y estado de mercado', () => {
+      const vwce = getSandboxEtf('VWCE')!;
+      const closed = validateYahooEurQuote(
+        vwce,
+        {
+          regularMarketPrice: 132.456789,
+          currency: 'EUR',
+          regularMarketTime: new Date(CLOSE_TIME),
+          marketState: 'CLOSED',
+          fullExchangeName: 'XETRA',
+        },
+        NOW,
+      );
+      assert.equal(closed.ok, true);
+      if (!closed.ok) return;
+      assert.equal(closed.quote.ticker, 'VWCE');
+      assert.equal(closed.quote.yahooSymbol, 'VWCE.DE');
+      assert.equal(closed.quote.price, 132.4568);
+      assert.equal(closed.quote.currency, 'EUR');
+      assert.equal(closed.quote.priceAsOf, CLOSE_TIME);
+      assert.equal(closed.quote.marketState, 'CLOSED');
+      assert.equal(closed.quote.isMarketOpen, false);
+      assert.equal(closed.quote.exchange, 'XETRA');
+
+      // Epoch Unix en segundos con sesión abierta
+      assert.equal(parseYahooMarketTime(1_766_311_200, NOW), '2025-12-21T10:00:00.000Z');
+    });
+
+    it('rechaza divisas distintas de EUR (USD, GBP, ausente) y precios inválidos o ausentes', () => {
+      const vwce = getSandboxEtf('VWCE')!;
+      for (const badCurrency of ['USD', 'GBP', 'GBp', '', undefined]) {
+        const res = validateYahooEurQuote(
+          vwce,
+          { regularMarketPrice: 120.5, currency: badCurrency, marketState: 'REGULAR' },
+          NOW,
+        );
+        assert.equal(res.ok, false);
+        if (!res.ok) {
+          assert.equal(res.code, 'invalid_currency');
+          assert.equal(res.status, 422);
+        }
+      }
+
+      for (const badPrice of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, undefined, null]) {
+        const res = validateYahooEurQuote(
+          vwce,
+          { regularMarketPrice: badPrice, currency: 'EUR', marketState: 'REGULAR' },
+          NOW,
+        );
+        assert.equal(res.ok, false);
+        if (!res.ok) {
+          assert.equal(res.code, 'price_unavailable');
+          assert.equal(res.status, 502);
+        }
+      }
+    });
+
+    it('mapea filas de Supabase con columnas numeric en string a tipos exactos del motor', () => {
+      const { portfolio, creationKey } = mapPortfolioRow({
+        id: 'p-1',
+        user_id: 'u-1',
+        mode: 'sandbox',
+        broker_id: 'traderepublic',
+        initial_capital: '10000.00',
+        monthly_contribution: '250.50',
+        level: null,
+        simulated_month: null,
+        status: 'active',
+        creation_key: 'ck-1',
+        created_at: NOW,
+      });
+      assert.equal(creationKey, 'ck-1');
+      assert.equal(typeof portfolio.initialCapital, 'number');
+      assert.equal(portfolio.initialCapital, 10000);
+      assert.equal(portfolio.monthlyContribution, 250.5);
+
+      const buyOp = mapOperationRow({
+        id: 'op-1',
+        portfolio_id: 'p-1',
+        user_id: 'u-1',
+        type: 'buy',
+        executed_at: NOW,
+        idempotency_key: 'k-1',
+        ticker: 'VWCE',
+        shares: '4.0421',
+        price: '123.4500',
+        amount: '499.00',
+        fee: '1.00',
+        withholding: null,
+        net_amount: null,
+        ex_date: null,
+      });
+      assert.equal(buyOp.type, 'buy');
+      if (buyOp.type === 'buy') {
+        assert.equal(typeof buyOp.shares, 'number');
+        assert.equal(buyOp.shares, 4.0421);
+        assert.equal(buyOp.price, 123.45);
+        assert.equal(buyOp.amount, 499);
+        assert.equal(buyOp.fee, 1);
+      }
+    });
+  });
+
+  describe('Autenticación, aislamiento de usuario y métodos HTTP', () => {
+    it('rechaza peticiones sin token Bearer o con token inválido con 401', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+
+      for (const header of [undefined, '', 'Basic abc', 'Bearer ', 'Bearer token-caducado']) {
+        const res = await handleSandboxRequest(
+          { method: 'GET', authorizationHeader: header, query: { action: 'state' } },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(res.status, 401);
+        assert.equal(res.body.ok, false);
+        assert.equal((res.body as SandboxApiErrorBody).code, 'unauthorized');
+      }
+    });
+
+    it('ignora cualquier userId enviado en la petición y aísla las carteras por el token Bearer', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({
+        'VWCE.DE': { regularMarketPrice: 100, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+      });
+
+      const created = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            userId: 'user-luis', // intento de suplantación: debe ignorarse
+            brokerId: 'traderepublic',
+            initialCapital: 5000,
+            monthlyContribution: 200,
+            creationKey: 'ck-ana',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(created.status, 201);
+      const createdBody = created.body as SandboxCreateResponseBody;
+      assert.equal(createdBody.portfolio.userId, 'user-ana');
+
+      // Luis consulta su estado y no ve la cartera de Ana
+      const luisState = await handleSandboxRequest(
+        {
+          method: 'GET',
+          authorizationHeader: 'Bearer tok-luis',
+          query: { action: 'state', userId: 'user-ana' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(luisState.status, 200);
+      assert.equal((luisState.body as SandboxStateResponseBody).portfolio, null);
+    });
+
+    it('rechaza GET en acciones de escritura (create, buy, sell) con 405 y falta de configuración con 500', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+
+      for (const action of ['create', 'buy', 'sell']) {
+        const res = await handleSandboxRequest(
+          { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action } },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(res.status, 405);
+      }
+
+      const misconfigured = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+        { store: null, quotes, now: () => NOW },
+      );
+      assert.equal(misconfigured.status, 500);
+      assert.equal((misconfigured.body as SandboxApiErrorBody).code, 'server_misconfigured');
+    });
+  });
+
+  describe('Alta de cartera (create) e idempotencia', () => {
+    it('crea cartera sandbox, redondea a 2 decimales, registra initial-deposit y es idempotente por creationKey', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+
+      const first = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'myinvestor',
+            initialCapital: 10000.556,
+            monthlyContribution: 300.124,
+            creationKey: 'alta-1',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(first.status, 201);
+      const firstBody = first.body as SandboxCreateResponseBody;
+      assert.equal(firstBody.ok, true);
+      assert.equal(firstBody.created, true);
+      assert.equal(firstBody.portfolio.mode, 'sandbox');
+      assert.equal(firstBody.portfolio.brokerId, 'myinvestor');
+      assert.equal(firstBody.portfolio.initialCapital, 10000.56);
+      assert.equal(firstBody.portfolio.monthlyContribution, 300.12);
+      assert.equal(firstBody.state.cash, 10000.56);
+      assert.equal(firstBody.operations.length, 1);
+      assert.equal(firstBody.operations[0].idempotencyKey, 'initial-deposit');
+
+      // Doble clic con la misma creationKey: devuelve 200 con created: false y la misma cartera
+      const retry = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'myinvestor',
+            initialCapital: 10000.556,
+            monthlyContribution: 300.124,
+            creationKey: 'alta-1',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(retry.status, 200);
+      const retryBody = retry.body as SandboxCreateResponseBody;
+      assert.equal(retryBody.created, false);
+      assert.equal(retryBody.portfolio.id, firstBody.portfolio.id);
+
+      // Intentar crear otra cartera activa con distinta creationKey se rechaza con 409
+      const duplicateActive = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'traderepublic',
+            initialCapital: 5000,
+            monthlyContribution: 0,
+            creationKey: 'alta-2',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(duplicateActive.status, 409);
+      assert.equal((duplicateActive.body as SandboxApiErrorBody).code, 'active_portfolio_exists');
+
+      // Una vez archivada la anterior (flujo que usará SBX-17), sí permite crear una nueva activa
+      store.archivePortfolio(firstBody.portfolio.id);
+      const afterReset = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'traderepublic',
+            initialCapital: 5000,
+            monthlyContribution: 0,
+            creationKey: 'alta-2',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(afterReset.status, 201);
+    });
+
+    it('valida brokerId, capital inicial, aportación mensual y creationKey', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+      const callCreate = (body: Record<string, unknown>) =>
+        handleSandboxRequest(
+          { method: 'POST', authorizationHeader: 'Bearer tok-ana', query: {}, body: { action: 'create', ...body } },
+          { store, quotes, now: () => NOW },
+        );
+
+      assert.equal((await callCreate({ brokerId: 'robinhood', initialCapital: 1000, creationKey: 'k1' })).status, 400);
+      assert.equal((await callCreate({ brokerId: 'traderepublic', initialCapital: 0, creationKey: 'k1' })).status, 400);
+      assert.equal((await callCreate({ brokerId: 'traderepublic', initialCapital: -50, creationKey: 'k1' })).status, 400);
+      assert.equal(
+        (await callCreate({ brokerId: 'traderepublic', initialCapital: 1000, monthlyContribution: -1, creationKey: 'k1' })).status,
+        400,
+      );
+      assert.equal((await callCreate({ brokerId: 'traderepublic', initialCapital: 1000, creationKey: '   ' })).status, 400);
+    });
+  });
+
+  describe('Precio fijado en el servidor, mercado cerrado y rechazos de cotización', () => {
+    it('ignora cualquier precio o comisión enviados por el cliente y usa el último cierre cuando el mercado está cerrado', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes, requestedSymbols } = makeQuotes({
+        'AGGH.MI': {
+          regularMarketPrice: 5.12,
+          currency: 'EUR',
+          regularMarketTime: new Date(CLOSE_TIME),
+          marketState: 'CLOSED',
+          fullExchangeName: 'Milan',
+        },
+      });
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'traderepublic', initialCapital: 1000, creationKey: 'ck-price' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      const buyRes = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'buy',
+            ticker: 'aggh',
+            shares: 100,
+            price: 0.01, // precio tramposo del cliente: debe ignorarse
+            fee: 0, // comisión tramposa del cliente: debe ignorarse
+            amount: 1, // importe tramposo del cliente: debe ignorarse
+            idempotencyKey: 'buy-aggh-1',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      assert.equal(buyRes.status, 200);
+      assert.deepEqual(requestedSymbols, ['AGGH.MI']);
+      const body = buyRes.body as SandboxOrderResponseBody;
+      assert.equal(body.operation.price, 5.12);
+      assert.equal(body.operation.amount, 512);
+      assert.equal(body.operation.fee, 1); // Trade Republic manual = 1 €
+      assert.equal(body.state.cash, 1000 - 512 - 1);
+      assert.equal(body.priceInfo.price, 5.12);
+      assert.equal(body.priceInfo.priceAsOf, CLOSE_TIME);
+      assert.equal(body.priceInfo.marketState, 'CLOSED');
+      assert.equal(body.priceInfo.isMarketOpen, false);
+    });
+
+    it('rechaza comprar o vender si Yahoo devuelve USD, si no hay precio o si el ticker no está en el catálogo', async () => {
+      const store = createInMemorySandboxStore();
+      const quoteTable: Record<string, YahooQuoteLike | Error> = {
+        'VWCE.DE': { regularMarketPrice: 125, currency: 'USD', regularMarketTime: NOW, marketState: 'REGULAR' },
+        'SXR8.DE': { regularMarketPrice: 0, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+        'XEON.DE': new Error('Timeout en Yahoo Finance'),
+      };
+      const { provider: quotes } = makeQuotes(quoteTable);
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'traderepublic', initialCapital: 5000, creationKey: 'ck-err' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      // 1. Ticker fuera del catálogo (p. ej. ETF apalancado TQQQ)
+      const outside = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'TQQQ', budget: 500, idempotencyKey: 'k-out' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(outside.status, 400);
+      assert.equal((outside.body as SandboxApiErrorBody).code, 'unknown_ticker');
+
+      // 2. Divisa USD rechazada
+      const usd = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'VWCE', budget: 500, idempotencyKey: 'k-usd' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(usd.status, 422);
+      assert.equal((usd.body as SandboxApiErrorBody).code, 'invalid_currency');
+
+      // 3. Precio 0 rechazado
+      const noPrice = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'SXR8', budget: 500, idempotencyKey: 'k-zero' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(noPrice.status, 502);
+      assert.equal((noPrice.body as SandboxApiErrorBody).code, 'price_unavailable');
+
+      // 4. Caída de Yahoo Finance rechazada
+      const networkErr = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'XEON', budget: 500, idempotencyKey: 'k-net' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(networkErr.status, 502);
+      assert.equal((networkErr.body as SandboxApiErrorBody).code, 'price_unavailable');
+
+      // El saldo sigue intacto tras todos los rechazos
+      const stateRes = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal((stateRes.body as SandboxCreateResponseBody).state.cash, 5000);
+    });
+  });
+
+  describe('Compras por budget y por shares con cada bróker (ING, MyInvestor, Trade Republic, Banca Tradicional)', () => {
+    const brokers = [
+      { id: 'traderepublic', expectedSharesFeeOn1000: 1 },
+      { id: 'myinvestor', expectedSharesFeeOn1000: 1.2 },
+      { id: 'ing_active', expectedSharesFeeOn1000: 4 },
+      { id: 'ing_inactive', expectedSharesFeeOn1000: 4 },
+      { id: 'traditional_bank', expectedSharesFeeOn1000: 12 },
+    ] as const;
+
+    for (const broker of brokers) {
+      it(`compra por shares y por budget respetando comisión y saldo máximo en ${broker.id}`, async () => {
+        const store = createInMemorySandboxStore();
+        const { provider: quotes } = makeQuotes({
+          'VWCE.DE': { regularMarketPrice: 100, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+          'SXR8.DE': { regularMarketPrice: 543.21, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+        });
+
+        await handleSandboxRequest(
+          {
+            method: 'POST',
+            authorizationHeader: 'Bearer tok-ana',
+            query: {},
+            body: { action: 'create', brokerId: broker.id, initialCapital: 3000, creationKey: `ck-${broker.id}` },
+          },
+          { store, quotes, now: () => NOW },
+        );
+
+        // 1. Compra exacta de 10 participaciones a 100 € = 1.000 € brutos
+        const byShares = await handleSandboxRequest(
+          {
+            method: 'POST',
+            authorizationHeader: 'Bearer tok-ana',
+            query: {},
+            body: { action: 'buy', ticker: 'VWCE', shares: 10, idempotencyKey: `shares-${broker.id}` },
+          },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(byShares.status, 200);
+        const sharesBody = byShares.body as SandboxOrderResponseBody;
+        assert.equal(sharesBody.operation.shares, 10);
+        assert.equal(sharesBody.operation.amount, 1000);
+        assert.equal(sharesBody.operation.fee, broker.expectedSharesFeeOn1000);
+
+        const cashRemaining = sharesBody.state.cash;
+        assert.equal(cashRemaining, roundEur(3000 - 1000 - broker.expectedSharesFeeOn1000));
+
+        // 2. Compra invirtiendo TODO el efectivo restante como `budget`: nunca debe pasarse ni un céntimo
+        const byBudget = await handleSandboxRequest(
+          {
+            method: 'POST',
+            authorizationHeader: 'Bearer tok-ana',
+            query: {},
+            body: { action: 'buy', ticker: 'SXR8', budget: cashRemaining, idempotencyKey: `budget-${broker.id}` },
+          },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(byBudget.status, 200);
+        const budgetBody = byBudget.body as SandboxOrderResponseBody;
+        const spent = roundEur(budgetBody.operation.amount + budgetBody.operation.fee);
+        assert.ok(spent <= cashRemaining, `En ${broker.id} gastó ${spent} > presupuesto ${cashRemaining}`);
+        assert.ok(budgetBody.state.cash >= 0);
+
+        // Comprobar que una diezmilésima más habría superado el presupuesto
+        const nextShares = roundShares(budgetBody.operation.shares + 0.0001);
+        const nextGross = orderAmount(nextShares, 543.21);
+        const nextFee = calculateOrderFee(broker.id, 'buy', nextGross);
+        assert.ok(
+          roundEur(nextGross + nextFee) > cashRemaining,
+          `En ${broker.id} cabía 0,0001 participación más (${roundEur(nextGross + nextFee)} <= ${cashRemaining})`,
+        );
+      });
+    }
+
+    it('quoteBrokerBuy y quoteBrokerSell rechazan combinaciones inválidas y saldo insuficiente', () => {
+      const s = derive([deposit(100)]);
+      expectReject(quoteBrokerBuy(s, { brokerId: 'nadie', ticker: 'VWCE', price: 50, shares: 1 }), 'invalid_amount');
+      expectReject(
+        quoteBrokerBuy(s, { brokerId: 'traderepublic', ticker: 'VWCE', price: 50, shares: 1, budget: 50 }),
+        'invalid_shares',
+      );
+      expectReject(
+        quoteBrokerBuy(s, { brokerId: 'traditional_bank', ticker: 'VWCE', price: 50, budget: 12 }),
+        'invalid_amount',
+      );
+      expectReject(
+        quoteBrokerBuy(s, { brokerId: 'traderepublic', ticker: 'VWCE', price: 50, budget: 150 }),
+        'insufficient_cash',
+      );
+      expectReject(quoteBrokerSell(s, { brokerId: 'traderepublic', ticker: 'VWCE', price: 50 }), 'insufficient_shares');
+    });
+  });
+
+  describe('Ventas parciales y totales, estado con valoración/impuestos e idempotencia', () => {
+    it('ejecuta venta parcial y venta total, calcula provisión de impuestos sin restarla del efectivo e informa de precios faltantes en state', async () => {
+      const store = createInMemorySandboxStore();
+      const quoteTable: Record<string, YahooQuoteLike | Error> = {
+        'VWCE.DE': { regularMarketPrice: 100, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+        'VWRL.AS': { regularMarketPrice: 80, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+      };
+      const { provider: quotes } = makeQuotes(quoteTable);
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'traderepublic', initialCapital: 10000, creationKey: 'ck-sell' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      // Compra 20 VWCE a 100 € (comisión 1 €) y 10 VWRL a 80 € (comisión 1 €)
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'VWCE', shares: 20, idempotencyKey: 'b-vwce' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'VWRL', shares: 10, idempotencyKey: 'b-vwrl' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      // Sube VWCE a 150 € -> venta parcial de 10 participaciones
+      quoteTable['VWCE.DE'] = {
+        regularMarketPrice: 150,
+        currency: 'EUR',
+        regularMarketTime: '2026-12-21T15:00:00.000Z',
+        marketState: 'REGULAR',
+      };
+
+      const partialSell = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'sell',
+            ticker: 'VWCE',
+            shares: 10,
+            price: 9999, // enviado por cliente: debe ignorarse
+            idempotencyKey: 's-vwce-half',
+          },
+        },
+        { store, quotes, now: () => '2026-12-21T15:00:05.000Z' },
+      );
+      assert.equal(partialSell.status, 200);
+      const partialBody = partialSell.body as SandboxOrderResponseBody;
+      assert.equal(partialBody.operation.type, 'sell');
+      assert.equal(partialBody.operation.shares, 10);
+      assert.equal(partialBody.operation.price, 150);
+      assert.equal(partialBody.operation.amount, 1500);
+      assert.equal(partialBody.operation.fee, 1);
+
+      // Quedan 10 VWCE y 10 VWRL; plusvalía realizada = (1500 - 1) - (1000 + 0,50) = 498,50 € -> 19 % = 94,72 €
+      assert.equal(partialBody.taxes.provision, 94.72);
+      const expectedCash = roundEur(10000 - 2001 - 801 + 1499);
+      assert.equal(partialBody.state.cash, expectedCash); // la provisión fiscal NO se descuenta del efectivo
+      assert.equal(partialBody.valuation.totalValue, roundEur(expectedCash + 10 * 150 + 10 * 80));
+      assert.equal(partialBody.valuation.netValue, roundEur(partialBody.valuation.totalValue - 94.72));
+
+      // Las posiciones incluyen assetClass y dividendPolicy enriquecidos desde el catálogo cerrado
+      const vwrlPos = partialBody.state.positions.find((p) => p.ticker === 'VWRL')!;
+      assert.equal(vwrlPos.assetClass, 'global_equity');
+      assert.equal(vwrlPos.dividendPolicy, 'dist');
+
+      // Doble clic en la venta con la misma idempotencyKey: no vuelve a vender las 10 restantes
+      const retrySell = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWCE', shares: 10, idempotencyKey: 's-vwce-half' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:00:06.000Z' },
+      );
+      assert.equal(retrySell.status, 200);
+      const retrySellBody = retrySell.body as SandboxOrderResponseBody;
+      assert.equal(retrySellBody.duplicate, true);
+      assert.equal(retrySellBody.state.positions.find((p) => p.ticker === 'VWCE')?.shares, 10);
+
+      // Reutilizar la misma idempotencyKey para otro ETF se rechaza con 409
+      const reusedWrongKey = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWRL', shares: 5, idempotencyKey: 's-vwce-half' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:00:07.000Z' },
+      );
+      assert.equal(reusedWrongKey.status, 409);
+
+      // Venta total omitiendo `shares` cierra las 10 VWCE restantes
+      const fullSellOmitted = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWCE', idempotencyKey: 's-vwce-rest' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:05:00.000Z' },
+      );
+      assert.equal(fullSellOmitted.status, 200);
+      assert.equal(
+        (fullSellOmitted.body as SandboxOrderResponseBody).state.positions.find((p) => p.ticker === 'VWCE'),
+        undefined,
+      );
+
+      // Si al pedir `state` falla temporalmente Yahoo en VWRL, se señala en missingPrices sin tumbar la lectura
+      quoteTable['VWRL.AS'] = new Error('Bolsa temporalmente sin respuesta');
+      const degradedState = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'get' } },
+        { store, quotes, now: () => '2026-12-21T15:10:00.000Z' },
+      );
+      assert.equal(degradedState.status, 200);
+      const degradedBody = degradedState.body as SandboxCreateResponseBody;
+      assert.deepEqual(degradedBody.valuation.missingPrices, ['VWRL']);
+      assert.equal(degradedBody.valuation.positionsValue, 801); // valorado a coste (800 + 1 € comisión)
+
+      // Restablecemos cotización y vendemos todo VWRL con `sellAll: true`
+      quoteTable['VWRL.AS'] = { regularMarketPrice: 82, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' };
+      const sellAllExplicit = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWRL', sellAll: true, idempotencyKey: 's-vwrl-all' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:15:00.000Z' },
+      );
+      assert.equal(sellAllExplicit.status, 200);
+      assert.equal((sellAllExplicit.body as SandboxOrderResponseBody).state.positions.length, 0);
+    });
+
+    it('invoca el punto de enganche accrueOnOpen (preparado para SBX-11) al consultar state y soporta action=quote', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({
+        'VWCE.DE': { regularMarketPrice: 130.25, currency: 'EUR', regularMarketTime: CLOSE_TIME, marketState: 'CLOSED' },
+      });
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'myinvestor', initialCapital: 1000, monthlyContribution: 250, creationKey: 'ck-hook' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      const stateWithHook = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+        {
+          store,
+          quotes,
+          now: () => '2027-01-21T10:00:00.000Z',
+          accrueOnOpen: async ({ userId, portfolio, store: s }) => {
+            const dueDeposit: DepositOperation = {
+              id: 'pending-dep',
+              portfolioId: portfolio.id,
+              executedAt: '2027-01-21T00:00:00.000Z',
+              idempotencyKey: 'contrib:2027-01',
+              type: 'deposit',
+              amount: portfolio.monthlyContribution,
+            };
+            await s.appendOperations({ userId, portfolioId: portfolio.id, operations: [dueDeposit] });
+            const updated = await s.listOperations(userId, portfolio.id);
+            return {
+              operations: updated,
+              accrual: { appliedCount: 1, warnings: [] },
+            };
+          },
+        },
+      );
+      assert.equal(stateWithHook.status, 200);
+      const hookedBody = stateWithHook.body as SandboxCreateResponseBody;
+      assert.equal(hookedBody.accrual.appliedCount, 1);
+      assert.equal(hookedBody.state.cash, 1250);
+
+      // Acción `quote` devuelve cotización validada en EUR del catálogo
+      const quoteRes = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'quote', tickers: 'vwce' } },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(quoteRes.status, 200);
+      const quoteBody = quoteRes.body as SandboxQuoteResponseBody;
+      assert.equal(quoteBody.quotes.VWCE.price, 130.25);
+      assert.equal(quoteBody.quotes.VWCE.priceAsOf, CLOSE_TIME);
+    });
+  });
+
+  describe('Adaptador HTTP de api/sandbox.ts (Vercel y Vite dev server)', () => {
+    function createMockRes() {
+      const headers: Record<string, string> = {};
+      let statusCode = 200;
+      let jsonBody: unknown = undefined;
+      let ended = false;
+      const res = {
+        setHeader(k: string, v: string) {
+          headers[k.toLowerCase()] = v;
+        },
+        status(code: number) {
+          statusCode = code;
+          return res;
+        },
+        json(payload: unknown) {
+          jsonBody = payload;
+          ended = true;
+          return res;
+        },
+        end() {
+          ended = true;
+          return res;
+        },
+      } as unknown as VercelResponse;
+      return { res, getStatus: () => statusCode, getJson: () => jsonBody, getHeaders: () => headers, isEnded: () => ended };
+    }
+
+    it('procesa peticiones POST con stream crudo (como vite.config.ts en npm run dev) y con req.body pre-parseado (Vercel)', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({
+        'VWCE.DE': { regularMarketPrice: 120, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+      });
+      const handler = createSandboxHandler(() => ({ store, quotes, now: () => NOW }));
+
+      // 1. Stream crudo sin `req.body` (emulación exacta de `vite.config.ts`)
+      const rawPayload = JSON.stringify({
+        action: 'create',
+        brokerId: 'traderepublic',
+        initialCapital: 2000,
+        monthlyContribution: 100,
+        creationKey: 'ck-stream',
+      });
+      const streamReq = Object.assign(Readable.from([Buffer.from(rawPayload, 'utf8')]), {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-ana', 'content-type': 'application/json' },
+        query: {},
+      }) as unknown as VercelRequest;
+      const mock1 = createMockRes();
+      await handler(streamReq, mock1.res);
+      assert.equal(mock1.getStatus(), 201);
+      assert.equal((mock1.getJson() as SandboxCreateResponseBody).state.cash, 2000);
+
+      // 2. `req.body` ya parseado como objeto (emulación de `@vercel/node` en producción)
+      const vercelReq = {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-ana' },
+        query: { action: 'buy' },
+        body: { ticker: 'VWCE', shares: 5, idempotencyKey: 'buy-vercel-1' },
+      } as unknown as VercelRequest;
+      const mock2 = createMockRes();
+      await handler(vercelReq, mock2.res);
+      assert.equal(mock2.getStatus(), 200);
+      assert.equal((mock2.getJson() as SandboxOrderResponseBody).state.cash, 2000 - 600 - 1);
+
+      // 3. JSON mal formado devuelve 400 `invalid_json`
+      const badJsonReq = Object.assign(Readable.from([Buffer.from('{no-es-json', 'utf8')]), {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-ana', 'content-type': 'application/json' },
+        query: {},
+      }) as unknown as VercelRequest;
+      const mock3 = createMockRes();
+      await handler(badJsonReq, mock3.res);
+      assert.equal(mock3.getStatus(), 400);
+      assert.equal((mock3.getJson() as SandboxApiErrorBody).code, 'invalid_json');
+    });
+  });
+});
 
 // ─── SBX-20 · Niveles y puntuación de la campaña ─────────────────────────────
 
