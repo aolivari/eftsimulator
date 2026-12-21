@@ -556,8 +556,18 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **SBX-17 ("Reiniciar cartera")**: conecta la acción de reinicio/archivado en `renderHeaderActions` o en la vista de cartera y llama a `onReload()` / `onSnapshotChange`.
   - **SBX-18 (portada)**: monta `<SandboxView />` desde `src/features/sandbox` en `src/app/ETFSimulator.tsx` (opcionalmente pasando `onOpenAuth`).
 
+### SBX-14 · Pantalla "Mercado" y ticket compartido (`src/shared/ui/organisms/SandboxOrderTicket.tsx`, `src/features/sandbox/components/SandboxMarketPanel.tsx`)
+- **Ticket compartido desacoplado (`SandboxOrderTicket`, exportado desde `src/shared/ui`)**: organismo puro sin dependencias hacia `features/`, `engine/` ni `data/`. Recibe por props tipadas `instrument` (`{ label, name, subtitle? }`), `side` (`'buy' | 'sell'`), `onSideChange`, `mode` (`'budget' | 'shares'`), `onModeChange`, `rawAmount`, `onRawAmountChange`, `sellAll`, `onSellAll`, `cashAvailable`, `heldShares`, `price`, `priceAsOf`, `priceAsOfLabel?`, `isMarketOpen`, `preview` (`{ ok: true, shares, amount, fee, cashAfter } | { ok: false, reason }`), `submitting`, `errorMessage`, `successMessage` y `onConfirm`. Listo para que **SBX-23** (`src/features/campana/`) lo reutilice respetando `eslint-plugin-boundaries`.
+- **Panel de mercado (`SandboxMarketPanel`, conectado por defecto en `Tabs.Panel value="market"` de `SandboxView` y exportado en `src/features/sandbox/index.ts`)**: busca por ticker, nombre, emisor o ISIN y filtra por clase de activo, política de dividendo (`acc`/`dist`) y posiciones en cartera sobre `SANDBOX_CATALOG`. Consulta cotizaciones verificadas en EUR con `getSandboxQuotes` (reutilizando `snapshot.valuation.quotes` con botón de refresco), previsualiza importes y comisiones exactas con `quoteBrokerBuy`/`quoteBrokerSell` de `src/engine/sandbox/orders.ts` y envía la orden con `buySandboxEtf`/`sellSandboxEtf` garantizando idempotencia contra doble clic mediante `idempotencyKey` estable por borrador y bloqueo concurrente.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-14 · helium · en revisión
+- Hecho: creado el organismo compartido `src/shared/ui/organisms/SandboxOrderTicket.tsx` (reexportado en `src/shared/ui/index.ts`) y el panel `src/features/sandbox/components/SandboxMarketPanel.tsx` (conectado como panel por defecto en `Tabs.Panel value="market"` de `SandboxView` y reexportado en `src/features/sandbox/index.ts`).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-14". `SandboxOrderTicket` vive en `src/shared/ui` sin importaciones de dominio para que **SBX-23** (`src/features/campana/`) lo reutilice directamente sin romper `eslint-plugin-boundaries`; soporta `priceAsOfLabel` para fechas simuladas (p. ej. `"Mes 3"`), compra por importe total o participaciones (4 decimales), venta parcial o `Toda la posición`, desglose previo completo con clase `num`, bloqueo durante `submitting` y un único botón primario `#141414`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/shared/ui/organisms/SandboxOrderTicket.tsx` (nuevo), `src/shared/ui/index.ts`, `src/features/sandbox/components/SandboxMarketPanel.tsx` (nuevo), `src/features/sandbox/components/SandboxView.tsx`, `src/features/sandbox/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-12 · helium · en revisión
 - Hecho: creada la feature `src/features/sandbox/` respetando `eslint-plugin-boundaries` (`types.ts`, `services/sandboxService.ts`, `components/SandboxGuestInvite.tsx`, `components/SandboxCreateForm.tsx`, `components/SandboxView.tsx` e `index.ts`), sin tocar `src/app/ETFSimulator.tsx`.

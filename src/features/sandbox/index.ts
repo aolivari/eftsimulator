@@ -1,6 +1,7 @@
 export { SandboxView } from './components/SandboxView';
 export { SandboxGuestInvite } from './components/SandboxGuestInvite';
 export { SandboxCreateForm } from './components/SandboxCreateForm';
+export { SandboxMarketPanel } from './components/SandboxMarketPanel';
 export {
   sandboxService,
   SandboxServiceError,
