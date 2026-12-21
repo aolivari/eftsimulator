@@ -1,0 +1,437 @@
+# Épica: Simulador con dinero ficticio (sandbox y campaña)
+
+Fuente de verdad de la épica para todos los agentes y personas que trabajen en ella. Si una tarjeta de Trello dice algo distinto, manda este documento.
+
+## Objetivo
+La web pasa a ser un simulador con precios de mercado y dinero ficticio. La calculadora actual queda como herramienta secundaria, accesible sin registro.
+
+- **Sandbox**: lo más parecido a la realidad. El usuario elige bróker, capital y aportación mensual; paga comisiones y custodia, cobra dividendos, ve los impuestos estimados y se compara con un plan automático.
+- **Campaña**: niveles con capital obligatorio, en solitario. Máquina del tiempo (crisis pasadas con fechas ocultas) y retos con precios en vivo.
+
+Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes o limitadas, cambio de divisa y proveedor de precios de pago.
+
+## Decisiones tomadas
+- Órdenes al instante con precio de Yahoo (no oficial, puede ir con retraso). Con mercado cerrado, último cierre.
+- Participaciones fraccionadas con 4 decimales.
+- Impuestos como provisión estimada, no se descuentan del efectivo.
+- Referencia: plan automático en VWCE con los mismos ingresos y el mismo bróker.
+- Campaña: 10.000 € y 300 € al mes en la máquina del tiempo; 10.000 € en los retos en vivo.
+
+## Reglas de producto (obligatorias)
+- Dinero siempre ficticio. Texto educativo: nunca "compra", "vende", "te conviene" ni rentabilidad futura como promesa. Los botones Comprar y Vender de la operativa simulada sí están permitidos.
+- Se describen hechos ("vendiste el día 12; desde entonces subió un 4 %"), sin juzgar.
+- El precio, el saldo y la puntuación los decide el servidor.
+- Sin ETF apalancados ni inversos. Catálogo cerrado en EUR.
+- Sandbox y Campaña requieren cuenta; las herramientas actuales siguen abiertas sin registro.
+- Nada de datos personales en textos ni en llamadas a terceros.
+
+## Historias
+
+| # | Historia | Agente | Depende de | Estado | Rama | PR |
+|---|---|---|---|---|---|---|
+| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | pendiente | — | — |
+| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | pendiente | — | — |
+| SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | pendiente | — | — |
+| SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
+| SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | pendiente | — | — |
+| SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | pendiente | — | — |
+| SBX-07 | Aportaciones mensuales y plan automático de referencia | sonet | SBX-03, SBX-04 | pendiente | — | — |
+| SBX-08 | Métricas de la cartera | sonet | SBX-03 | pendiente | — | — |
+| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | pendiente | — | — |
+| SBX-10 | API del sandbox: crear cartera y operar | opus | SBX-02, SBX-03, SBX-04, SBX-09 | pendiente | — | — |
+| SBX-11 | Devengo al abrir: aportaciones, custodia y dividendos | sonet | SBX-06, SBX-07, SBX-10 | pendiente | — | — |
+| SBX-12 | Feature sandbox y alta de cartera | sonet | SBX-10 | pendiente | — | — |
+| SBX-13 | Pantalla "Mi cartera" | sonet | SBX-08, SBX-12 | pendiente | — | — |
+| SBX-14 | Pantalla "Mercado": comprar y vender | sonet | SBX-12 | pendiente | — | — |
+| SBX-15 | Historial de operaciones | flash | SBX-12 | pendiente | — | — |
+| SBX-16 | Gráfica: tu cartera frente al plan automático | sonet | SBX-07, SBX-11, SBX-13 | pendiente | — | — |
+| SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
+| SBX-18 | El sandbox pasa a ser la portada | opus | SBX-13, SBX-14 | pendiente | — | — |
+| SBX-19 | Instantánea de series históricas para la campaña | argon | — | pendiente | — | — |
+| SBX-20 | Niveles y puntuación de la campaña | sonet | SBX-08 | pendiente | — | — |
+| SBX-21 | API de la máquina del tiempo | opus | SBX-11, SBX-19, SBX-20 | pendiente | — | — |
+| SBX-22 | Mapa de niveles | sonet | SBX-21 | pendiente | — | — |
+| SBX-23 | Pantalla de partida | opus | SBX-14, SBX-18, SBX-22 | pendiente | — | — |
+| SBX-24 | Resultado del nivel | sonet | SBX-23 | pendiente | — | — |
+| SBX-25 | Retos en vivo: definición y evaluación | sonet | SBX-11, SBX-21 | pendiente | — | — |
+| SBX-26 | Retos en vivo: interfaz | sonet | SBX-18, SBX-22, SBX-25 | pendiente | — | — |
+| SBX-27 | Textos de niveles y ayudas | haiku | SBX-20, SBX-24 | pendiente | — | — |
+| SBX-28 | Revisión de trampas y seguridad | opus | SBX-16, SBX-17, SBX-21, SBX-25 | pendiente | — | — |
+| SBX-29 | Revisión de cumplimiento | haiku | SBX-24, SBX-26, SBX-27 | pendiente | — | — |
+| SBX-30 | Documentación y limpieza | flash | SBX-28, SBX-29 | pendiente | — | — |
+
+Estados válidos: `pendiente`, `en curso`, `en revisión`, `fusionada`, `bloqueada`.
+
+## Cómo lanzar las historias
+Las tarjetas están en la columna Backlog de Trello. Mover una tarjeta a la columna de su agente la ejecuta sola: hazlo **solo cuando sus dependencias estén fusionadas**. Las historias que tocan `api/sandbox.ts` (SBX-10, 11, 16, 17, 21, 25, 28) conviene lanzarlas de una en una para evitar conflictos.
+
+Primera tanda, sin dependencias: SBX-01, SBX-02 y SBX-19.
+
+## Tareas del propietario
+- Ejecutar la sección nueva de `supabase/schema.sql` en Supabase tras SBX-09 (y SBX-21 si la cambia).
+- Comprobar que `SUPABASE_SERVICE_ROLE_KEY` está en Vercel y en `.env.local`.
+- Revisar los textos legales antes de fusionar SBX-29.
+- Antes de abrirlo a muchos usuarios, revisar las condiciones de uso de los datos de Yahoo.
+
+## Detalle de las historias
+
+### Fase 0 · Cimientos (motor puro)
+
+#### SBX-01 · Tipos y contratos del libro de operaciones
+**Agente:** sonet · **Depende de:** —
+
+Fijar los tipos que usarán motor, API e interfaz.
+
+**Archivos:** src/types/sandbox.ts (nuevo), src/types/index.ts
+
+- Tipos de cartera (modo sandbox | campaign_history | campaign_live), operación (deposit, buy, sell, fee, custody, dividend), posición, lote FIFO y estado derivado.
+- El estado (efectivo, posiciones) se calcula siempre desde las operaciones; no se guarda como fuente de verdad.
+- Importes en euros con 2 decimales; participaciones fraccionadas con 4 decimales. Documentado en el archivo.
+- Contrato anotado en la sección Contratos del documento de la épica.
+
+#### SBX-02 · Catálogo cerrado de ETF en euros
+**Agente:** flash · **Depende de:** —
+
+Lista de 20 a 30 ETF UCITS cotizados en EUR, sin apalancados ni inversos.
+
+**Archivos:** src/data/sandboxCatalog.ts (nuevo), scripts/sandbox/verificar-catalogo.mjs (nuevo)
+
+- Cada ETF tiene ticker, símbolo exacto de Yahoo, ISIN, nombre, clase de activo (AssetClass), TER y política de dividendo.
+- Cubre bolsa mundial, S&P 500, tecnología, defensiva, bonos, oro y monetario; al menos 3 de distribución.
+- El script consulta Yahoo y falla si algún símbolo no devuelve precio en EUR.
+- Los datos se contrastan con la ficha del emisor; lo que no se pueda verificar no entra.
+
+#### SBX-03 · Motor del libro: comprar, vender y saldo
+**Agente:** opus · **Depende de:** SBX-01
+
+Funciones puras que aplican operaciones y derivan el estado de una cartera.
+
+**Archivos:** src/engine/sandbox/ledger.ts, scripts/sandbox/sandbox.test.ts, package.json (script test:sandbox)
+
+- No se puede gastar más efectivo del que hay (comisión incluida) ni vender más participaciones de las que se tienen.
+- Importes negativos, cero o no finitos se rechazan con un motivo.
+- El redondeo no crea ni destruye dinero en una secuencia de compra y venta al mismo precio.
+- Tests con node --test siguiendo el patrón de scripts/pipeline/pipeline.test.ts.
+
+#### SBX-04 · Comisiones del bróker en compras, ventas y custodia
+**Agente:** sonet · **Depende de:** SBX-03
+
+Aplicar las reglas de src/data/brokers.ts a las operaciones del sandbox.
+
+**Archivos:** src/engine/sandbox/fees.ts, tests
+
+- La compra y la venta manual generan comisión según el bróker elegido; en Trade Republic una orden manual cuesta 1 €.
+- La custodia se calcula por trimestre natural, incluida la condición de actividad de ING.
+- No cambia los resultados actuales de runSimulation.
+
+#### SBX-05 · Impuestos estimados sobre plusvalías (FIFO)
+**Agente:** opus · **Depende de:** SBX-03
+
+Calcular el impuesto del ahorro en España que generarían las ventas y los dividendos.
+
+**Archivos:** src/engine/sandbox/taxes.ts, tests
+
+- Lotes FIFO; las pérdidas compensan ganancias del mismo año natural.
+- Tramos en una constante única, verificados en una fuente oficial (AEAT) y citados en un comentario.
+- Se muestra como provisión estimada: resta del valor neto, no del efectivo. Se indica que es una estimación simplificada.
+- Tests con compras a distinto precio, venta parcial, pérdidas y cambio de tramo.
+
+#### SBX-06 · Dividendos de los ETF de distribución
+**Agente:** sonet · **Depende de:** SBX-03
+
+Convertir los eventos de dividendo en ingresos de efectivo.
+
+**Archivos:** src/engine/sandbox/dividends.ts, tests
+
+- Solo cobra quien tenía participaciones antes de la fecha ex-dividendo.
+- Retención del 19 % reflejada como dato para el cálculo de impuestos.
+- Aplicar dos veces el mismo evento no duplica el cobro.
+
+#### SBX-07 · Aportaciones mensuales y plan automático de referencia
+**Agente:** sonet · **Depende de:** SBX-03, SBX-04
+
+Generar las aportaciones vencidas y la cartera sombra contra la que se compara el usuario.
+
+**Archivos:** src/engine/sandbox/benchmark.ts, src/engine/sandbox/contributions.ts, tests
+
+- El plan automático invierte los mismos ingresos en las mismas fechas en un ETF mundial (VWCE), con las comisiones del mismo bróker.
+- Las aportaciones atrasadas se generan una sola vez, aunque la cartera no se abra en meses.
+
+#### SBX-08 · Métricas de la cartera
+**Agente:** sonet · **Depende de:** SBX-03
+
+Rentabilidad, peor caída y coste acumulado.
+
+**Archivos:** src/engine/sandbox/metrics.ts, tests
+
+- Rentabilidad ponderada por tiempo: una aportación no cuenta como ganancia.
+- Máxima caída calculada sobre esa serie.
+- Comisiones, custodia e impuestos estimados totales.
+
+### Fase 1 · Sandbox
+
+#### SBX-09 · Tablas de Supabase y escritura atómica
+**Agente:** opus · **Depende de:** SBX-01
+
+Guardar carteras y operaciones sin que el navegador pueda escribirlas.
+
+**Archivos:** supabase/schema.sql (sección nueva)
+
+- Tablas de carteras y operaciones con RLS: el usuario solo lee las suyas; no hay políticas de escritura de cliente.
+- Las carteras admiten desde el principio modo, bróker, nivel, mes simulado y estado; un usuario puede tener varias.
+- Función SQL que añade operaciones bloqueando la cartera, con clave de idempotencia: dos peticiones simultáneas no gastan el mismo saldo.
+- Idempotente. Se borra en cascada al dar de baja la cuenta. El propietario la ejecuta a mano en el SQL Editor.
+
+#### SBX-10 · API del sandbox: crear cartera y operar
+**Agente:** opus · **Depende de:** SBX-02, SBX-03, SBX-04, SBX-09
+
+Un único endpoint que valida sesión, fija el precio en el servidor y registra la operación.
+
+**Archivos:** api/sandbox.ts (nuevo, con parámetro action)
+
+- Identifica al usuario por su token (mismo patrón que api/delete-account.ts), nunca por un id de la petición.
+- El precio lo obtiene el servidor de Yahoo; se ignora cualquier precio enviado por el cliente. Con mercado cerrado usa el último cierre e informa de la fecha del precio.
+- Sin precio o con precio en otra divisa, la operación se rechaza.
+- Acciones: crear cartera (bróker, capital, mensual), ver estado, comprar y vender.
+- No se añaden más funciones en api/: el plan Hobby de Vercel limita a 12 y ya hay 9. Funciona en npm run dev.
+
+#### SBX-11 · Devengo al abrir: aportaciones, custodia y dividendos
+**Agente:** sonet · **Depende de:** SBX-06, SBX-07, SBX-10
+
+Poner la cartera al día cuando se consulta, sin cron.
+
+**Archivos:** api/sandbox.ts
+
+- Al pedir el estado se registran las operaciones vencidas con su fecha real.
+- Abrir dos veces seguidas no duplica nada.
+- Si Yahoo devuelve un split, las participaciones se ajustan o la posición queda marcada; nunca se valora mal en silencio.
+
+#### SBX-12 · Feature sandbox y alta de cartera
+**Agente:** sonet · **Depende de:** SBX-10
+
+Crear la feature y el formulario inicial.
+
+**Archivos:** src/features/sandbox/ (index.ts, service, alta)
+
+- Sin sesión, muestra la invitación a entrar.
+- El usuario elige bróker, capital inicial y aportación mensual.
+- Usa ViewTemplate y shared/ui; respeta el sistema visual de AGENTS.md.
+
+#### SBX-13 · Pantalla "Mi cartera"
+**Agente:** sonet · **Depende de:** SBX-08, SBX-12
+
+Valor, efectivo, posiciones y métricas.
+
+**Archivos:** src/features/sandbox/
+
+- Una sola tarjeta negra con el valor total.
+- Cada posición muestra participaciones, precio medio, precio actual, fecha del precio y resultado.
+- Visibles comisiones pagadas e impuestos estimados. Funciona a 375 px de ancho.
+
+#### SBX-14 · Pantalla "Mercado": comprar y vender
+**Agente:** sonet · **Depende de:** SBX-12
+
+Buscar en el catálogo y lanzar órdenes.
+
+**Archivos:** src/features/sandbox/
+
+- Antes de confirmar se ven precio, fecha del precio, participaciones, comisión y efectivo resultante.
+- Doble clic no duplica la orden (clave de idempotencia).
+- Los errores del servidor se explican en español. El componente de la orden debe poder reutilizarse en la campaña.
+
+#### SBX-15 · Historial de operaciones
+**Agente:** flash · **Depende de:** SBX-12
+
+Lista de todo lo que ha pasado en la cartera.
+
+**Archivos:** src/features/sandbox/
+
+- Orden por fecha descendente, con tipo, ETF, importe y comisión.
+- Estado vacío y vista móvil. Cifras con la clase num y formatCurrency.
+
+#### SBX-16 · Gráfica: tu cartera frente al plan automático
+**Agente:** sonet · **Depende de:** SBX-07, SBX-11, SBX-13
+
+Mostrar la evolución diaria de ambas.
+
+**Archivos:** api/sandbox.ts, src/features/sandbox/
+
+- La serie se reconstruye en el servidor con las operaciones y los cierres diarios.
+- Tu cartera en azul de datos, el plan en gris, lo aportado discontinuo.
+- El texto describe la diferencia sin juzgar las decisiones.
+
+#### SBX-17 · Reiniciar la cartera del sandbox
+**Agente:** haiku · **Depende de:** SBX-12
+
+Empezar de cero.
+
+**Archivos:** api/sandbox.ts, src/features/sandbox/
+
+- Pide confirmación. La cartera anterior se archiva, no se borra.
+
+#### SBX-18 · El sandbox pasa a ser la portada
+**Agente:** opus · **Depende de:** SBX-13, SBX-14
+
+Reordenar la navegación: Sandbox y Campaña delante; calculadora como herramientas sin registro.
+
+**Archivos:** src/app/ETFSimulator.tsx
+
+- Quien no tiene sesión ve qué es el sandbox y puede usar todas las herramientas actuales.
+- No se pierde ninguna vista ni el comportamiento de los planes guardados.
+- Barra móvil y escritorio coherentes. El texto dice "simulador con precios de mercado", nunca "trading real".
+
+### Fase 2 · Campaña: máquina del tiempo
+
+#### SBX-19 · Instantánea de series históricas para la campaña
+**Agente:** argon · **Depende de:** —
+
+Datos mensuales fijos en EUR para que todos jueguen lo mismo.
+
+**Archivos:** scripts/sandbox/generar-series.mjs, api/_campaign/series.json (nuevos)
+
+- Desde 2006, por clase de activo, usando los ETF de referencia de api/history.ts.
+- Las series en USD se convierten a EUR con el cambio de cada mes.
+- El archivo vive en el servidor (carpeta con guion bajo) y no entra en el bundle del navegador.
+- El script documenta fuente y fecha; informa de los huecos en lugar de rellenarlos.
+
+#### SBX-20 · Niveles y puntuación de la campaña
+**Agente:** sonet · **Depende de:** SBX-08
+
+Definir 5 niveles y sus estrellas.
+
+**Archivos:** api/_campaign/levels.ts, src/engine/sandbox/scoring.ts, src/types/sandbox.ts, tests
+
+- Niveles: 2008, 2011, 2013-2017, 2020 y 2022, desbloqueados en orden.
+- Capital obligatorio de 10.000 € y 300 € al mes, igual para todos.
+- Estrellas: 1 por terminar; 2 por no superar la caída máxima del nivel; 3 por igualar o superar al plan automático.
+- Operar más no suma puntos.
+
+#### SBX-21 · API de la máquina del tiempo
+**Agente:** opus · **Depende de:** SBX-11, SBX-19, SBX-20
+
+Empezar, avanzar mes a mes y operar sin revelar el futuro.
+
+**Archivos:** api/sandbox.ts, supabase/schema.sql si hace falta guardar estrellas
+
+- El cliente solo recibe precios hasta el mes actual de la partida.
+- Fechas y nombres ocultos: "Mes 1", "Bolsa mundial", "Bonos". Precios normalizados a base 100.
+- No se puede retroceder. Repetir un nivel crea una partida nueva.
+- Al terminar, el servidor calcula estrellas y revela periodo e instrumentos.
+
+#### SBX-22 · Mapa de niveles
+**Agente:** sonet · **Depende de:** SBX-21
+
+Elegir nivel y ver el progreso.
+
+**Archivos:** src/features/campana/ (nuevo), src/app/ETFSimulator.tsx
+
+- Muestra niveles bloqueados, superados y mejor resultado.
+- Permite continuar una partida a medias.
+
+#### SBX-23 · Pantalla de partida
+**Agente:** opus · **Depende de:** SBX-14, SBX-18, SBX-22
+
+Jugar un nivel: gráfica, órdenes y botón de avanzar.
+
+**Archivos:** src/features/campana/, src/shared/ui/ (piezas compartidas con el sandbox)
+
+- Avanza de 1 en 1 o de 3 en 3 meses.
+- La orden de compra/venta se comparte vía shared/ui: un feature no importa internos de otro.
+- Se juega cómodo en móvil; respeta prefers-reduced-motion.
+
+#### SBX-24 · Resultado del nivel
+**Agente:** sonet · **Depende de:** SBX-23
+
+Cerrar la partida con lo ocurrido.
+
+**Archivos:** src/features/campana/
+
+- Revela periodo e instrumentos; compara con el plan automático.
+- Cuenta hechos ("vendiste en el mes 7; después el precio subió un 12 %"), sin decir qué debió hacerse.
+
+### Fase 3 · Campaña: retos en vivo
+
+#### SBX-25 · Retos en vivo: definición y evaluación
+**Agente:** sonet · **Depende de:** SBX-11, SBX-21
+
+Retos con precios actuales y capital obligatorio de 10.000 €.
+
+**Archivos:** api/_campaign/levels.ts, api/sandbox.ts, src/engine/sandbox/scoring.ts, tests
+
+- Tres retos: 2 semanas (repartir entre 3 clases de activo), 1 mes y 3 meses.
+- Se evalúa al consultarlo tras la fecha de fin, con los precios de cierre de esa fecha, aunque se abra más tarde.
+- Tras el fin no admite operaciones. Las mismas estrellas que la historia.
+
+#### SBX-26 · Retos en vivo: interfaz
+**Agente:** sonet · **Depende de:** SBX-18, SBX-22, SBX-25
+
+Apuntarse, operar, ver los días restantes y el resultado.
+
+**Archivos:** src/features/campana/
+
+- Distingue claramente retos en vivo y máquina del tiempo.
+- Un solo reto activo de cada tipo a la vez.
+
+### Fase 4 · Cierre
+
+#### SBX-27 · Textos de niveles y ayudas
+**Agente:** haiku · **Depende de:** SBX-20, SBX-24
+
+Explicar comisión, custodia, dividendo, FIFO, caída máxima y plan automático.
+
+**Archivos:** src/features/sandbox/, src/features/campana/
+
+- Frases cortas, en tipo frase, sin emoji y sin recomendaciones.
+- El contexto histórico de un nivel solo aparece al terminarlo.
+
+#### SBX-28 · Revisión de trampas y seguridad
+**Agente:** opus · **Depende de:** SBX-16, SBX-17, SBX-21, SBX-25
+
+Intentar romper el sandbox y la campaña.
+
+**Archivos:** api/sandbox.ts, supabase/schema.sql
+
+- Probado: precio falso, peticiones simultáneas, operar en cartera ajena, ver meses futuros, operar en reto terminado.
+- Cada fallo encontrado se corrige con un test o se anota como riesgo aceptado.
+- Anotado el riesgo de operar con precio atrasado fuera de horario y cómo afecta a los retos.
+
+#### SBX-29 · Revisión de cumplimiento
+**Agente:** haiku · **Depende de:** SBX-24, SBX-26, SBX-27
+
+Revisar todos los textos nuevos contra las reglas de producto.
+
+**Archivos:** src/features/
+
+- Ningún texto recomienda ni promete rentabilidad.
+- Aviso visible de simulador educativo con dinero ficticio en sandbox y campaña.
+- Lista para revisión humana de los textos con implicación legal.
+
+#### SBX-30 · Documentación y limpieza
+**Agente:** flash · **Depende de:** SBX-28, SBX-29
+
+Dejar AGENTS.md y README al día.
+
+**Archivos:** AGENTS.md, README.md, .env.example
+
+- Describe features, api/sandbox.ts, tablas y el nuevo enfoque de la web.
+- Corrige lo desfasado de AGENTS.md (noticias, casos de uso, holdings y tests).
+
+## Contratos entre historias
+Completar cuando una historia fija una decisión que otra necesita.
+
+## Registro de traspasos
+Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+```
+### [fecha] SBX-NN · agente · estado
+- Hecho:
+- Decisiones que afectan a otras historias:
+- Pendiente o bloqueo:
+- Archivos tocados:
+```
+
+## Reglas de Git (todas las historias)
+1. Crear la rama desde `origin/master`: `git fetch origin master` y luego `git checkout -b <rama> origin/master`.
+2. Antes de crear la PR: `git fetch origin master`, integrar `origin/master`, resolver conflictos, repetir `npx tsc -b` y `npm run lint`.
+3. Commits en español con estilo `feat:` / `fix:` / `chore:`.
+4. Actualizar la tabla de historias de este documento en la misma PR que cambia el estado.
