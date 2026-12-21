@@ -19,5 +19,13 @@ export {
   type ViewTemplateFooterProps,
 } from './compound/ViewTemplate';
 export { GrowthChart, type GrowthChartProps } from './organisms/GrowthChart';
+export {
+  SandboxOrderTicket,
+  type SandboxOrderTicketProps,
+  type SandboxOrderTicketInstrument,
+  type SandboxOrderPreview,
+  type SandboxOrderSide,
+  type SandboxOrderMode,
+} from './organisms/SandboxOrderTicket';
 export { useInView } from './hooks/useInView';
 export { useDebouncedValue } from './hooks/useDebouncedValue';

@@ -13,7 +13,9 @@ import type {
 } from '../types';
 import { SandboxCreateForm } from './SandboxCreateForm';
 import { SandboxGuestInvite } from './SandboxGuestInvite';
+import { SandboxMarketPanel } from './SandboxMarketPanel';
 import { SandboxPortfolioPanel } from './SandboxPortfolioPanel';
+
 
 const SANDBOX_NOTICE =
   'Simulador educativo con dinero ficticio y precios de mercado en euros (con mercado cerrado se usa el último cierre). No constituye asesoramiento financiero ni supone órdenes reales.';
@@ -242,18 +244,7 @@ export function SandboxView({
               {renderMarketPanel ? (
                 renderMarketPanel(panelProps)
               ) : (
-                <ViewTemplate.Section id="sandbox-market-base" variant="card">
-                  <Card.Body className="space-y-2">
-                    <h3 className="text-base font-semibold text-slate-900">Mercado de ETFs en EUR</h3>
-                    <p className="text-sm text-slate-600">
-                      Dispones de{' '}
-                      <span className="num font-semibold text-slate-900">
-                        {formatCurrency(snapshot.state.cash)} €
-                      </span>{' '}
-                      en efectivo ficticio para lanzar órdenes manuales con {brokerName}.
-                    </p>
-                  </Card.Body>
-                </ViewTemplate.Section>
+                <SandboxMarketPanel {...panelProps} />
               )}
             </Tabs.Panel>
 
