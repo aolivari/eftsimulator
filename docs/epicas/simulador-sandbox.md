@@ -556,6 +556,12 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **SBX-17 ("Reiniciar cartera")**: conecta la acción de reinicio/archivado en `renderHeaderActions` o en la vista de cartera y llama a `onReload()` / `onSnapshotChange`.
   - **SBX-18 (portada)**: monta `<SandboxView />` desde `src/features/sandbox` en `src/app/ETFSimulator.tsx` (opcionalmente pasando `onOpenAuth`).
 
+### SBX-15 · Historial de operaciones (`src/features/sandbox/components/SandboxHistoryPanel.tsx`)
+- **Componente y conexión**: `SandboxHistoryPanel` implementa `SandboxPanelProps`, se reexporta desde `src/features/sandbox/index.ts` y queda conectado como panel por defecto de `Tabs.Panel value="history"` en `SandboxView` (manteniendo el slot opcional `renderHistoryPanel`).
+- **Orden y filtros**: ordena `snapshot.operations` por `executedAt` descendente (en empate de marca temporal, orden inverso al de inserción para dejar arriba la última operación añadida). Permite filtrar por `Todas`, `Compras`, `Ventas`, `Aportaciones`, `Dividendos` y `Comisiones y custodia` (`fee` y `custody`).
+- **Presentación contable**: muestra fecha y hora en formato `es-ES`, tipo con `Badge` sobrio (`slate`), ETF (`ticker` + nombre de `getSandboxEtf` o `—` en gris si no aplica), detalle operativo (participaciones a 4 decimales × precio en compras/ventas; bruto y retención `19 %` en dividendos), impacto en efectivo e importe bruto, y comisión (`0,00 €` y cualquier cero en `text-slate-500`), con cifras en `.num` y `formatCurrency(value, 2)` (`src/shared/utils/index.ts`).
+- **Responsive y estados vacíos**: tarjetas compactas en móvil (`md:hidden`) sin scroll horizontal y tabla contable en escritorio (`hidden md:block`), además de estados vacíos en español tanto sin operaciones como sin resultados para el filtro activo.
+
 ### SBX-14 · Pantalla "Mercado" y ticket compartido (`src/shared/ui/organisms/SandboxOrderTicket.tsx`, `src/features/sandbox/components/SandboxMarketPanel.tsx`)
 - **Ticket compartido desacoplado (`SandboxOrderTicket`, exportado desde `src/shared/ui`)**: organismo puro sin dependencias hacia `features/`, `engine/` ni `data/`. Recibe por props tipadas `instrument` (`{ label, name, subtitle? }`), `side` (`'buy' | 'sell'`), `onSideChange`, `mode` (`'budget' | 'shares'`), `onModeChange`, `rawAmount`, `onRawAmountChange`, `sellAll`, `onSellAll`, `cashAvailable`, `heldShares`, `price`, `priceAsOf`, `priceAsOfLabel?`, `isMarketOpen`, `preview` (`{ ok: true, shares, amount, fee, cashAfter } | { ok: false, reason }`), `submitting`, `errorMessage`, `successMessage` y `onConfirm`. Listo para que **SBX-23** (`src/features/campana/`) lo reutilice respetando `eslint-plugin-boundaries`.
 - **Panel de mercado (`SandboxMarketPanel`, conectado por defecto en `Tabs.Panel value="market"` de `SandboxView` y exportado en `src/features/sandbox/index.ts`)**: busca por ticker, nombre, emisor o ISIN y filtra por clase de activo, política de dividendo (`acc`/`dist`) y posiciones en cartera sobre `SANDBOX_CATALOG`. Consulta cotizaciones verificadas en EUR con `getSandboxQuotes` (reutilizando `snapshot.valuation.quotes` con botón de refresco), previsualiza importes y comisiones exactas con `quoteBrokerBuy`/`quoteBrokerSell` de `src/engine/sandbox/orders.ts` y envía la orden con `buySandboxEtf`/`sellSandboxEtf` garantizando idempotencia contra doble clic mediante `idempotencyKey` estable por borrador y bloqueo concurrente.
@@ -567,8 +573,15 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Costes e impuestos visibles**: usa `summarizeCosts(operations, taxes.provision)` para mostrar comisiones de órdenes, custodia acumulada, retenciones de dividendos, impuestos estimados (`taxes.provision`) acompañados de `snapshot.taxNote`, y resultado simple sobre lo aportado.
 
 
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-15 · hydrogen · en revisión
+- Hecho: creado `src/features/sandbox/components/SandboxHistoryPanel.tsx` (orden descendente con desempate inverso de inserción, filtros por tipo, detalle operativo a 4 decimales en compras/ventas y retención del 19 % en dividendos, importes/comisiones con `.num` y `formatCurrency`, ceros en `text-slate-500`, estados vacíos y vista móvil a 375 px + tabla de escritorio), conectado por defecto en `SandboxView.tsx` y reexportado en `src/features/sandbox/index.ts`. Añadido parámetro opcional `digits = 0` a `formatCurrency` en `src/shared/utils/index.ts`.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-15". `formatCurrency(value, 2)` mantiene compatibilidad completa con las llamadas existentes de 1 argumento (`digits = 0`).
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/shared/utils/index.ts`, `src/features/sandbox/components/SandboxHistoryPanel.tsx` (nuevo), `src/features/sandbox/components/SandboxView.tsx`, `src/features/sandbox/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-14 · helium · en revisión
 - Hecho: creado el organismo compartido `src/shared/ui/organisms/SandboxOrderTicket.tsx` (reexportado en `src/shared/ui/index.ts`) y el panel `src/features/sandbox/components/SandboxMarketPanel.tsx` (conectado como panel por defecto en `Tabs.Panel value="market"` de `SandboxView` y reexportado en `src/features/sandbox/index.ts`).
@@ -581,6 +594,7 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-13". SBX-16 puede pasar la gráfica comparativa por `chartSlot` de `SandboxPortfolioPanel` o montándola dentro de `renderPortfolioPanel` envolviendo `<SandboxPortfolioPanel {...props} chartSlot={...} />`.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/features/sandbox/components/SandboxPortfolioPanel.tsx` (nuevo), `src/features/sandbox/components/SandboxView.tsx`, `src/features/sandbox/types.ts`, `src/features/sandbox/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
 
 
 ### 2026-12-21 · SBX-12 · helium · en revisión

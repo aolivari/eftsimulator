@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
-import { Badge, Button, Card, Tabs, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Tabs, ViewTemplate } from '../../../shared/ui';
 import { formatCurrency } from '../../../shared/utils';
 import { useAuth } from '../../cuentas';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
@@ -13,8 +13,10 @@ import type {
 } from '../types';
 import { SandboxCreateForm } from './SandboxCreateForm';
 import { SandboxGuestInvite } from './SandboxGuestInvite';
+import { SandboxHistoryPanel } from './SandboxHistoryPanel';
 import { SandboxMarketPanel } from './SandboxMarketPanel';
 import { SandboxPortfolioPanel } from './SandboxPortfolioPanel';
+
 
 
 const SANDBOX_NOTICE =
@@ -252,18 +254,7 @@ export function SandboxView({
               {renderHistoryPanel ? (
                 renderHistoryPanel(panelProps)
               ) : (
-                <ViewTemplate.Section id="sandbox-history-base" variant="card">
-                  <Card.Body className="space-y-2">
-                    <h3 className="text-base font-semibold text-slate-900">Historial de operaciones</h3>
-                    <p className="text-sm text-slate-600">
-                      Operaciones registradas en el libro:{' '}
-                      <span className="num font-semibold text-slate-900">
-                        {snapshot.operations.length}
-                      </span>
-                      .
-                    </p>
-                  </Card.Body>
-                </ViewTemplate.Section>
+                <SandboxHistoryPanel {...panelProps} />
               )}
             </Tabs.Panel>
           </Tabs.Root>

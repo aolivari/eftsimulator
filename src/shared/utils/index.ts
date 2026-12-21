@@ -9,10 +9,10 @@ const dateFmt = new Intl.DateTimeFormat('es-ES', {
   year: 'numeric',
 });
 
-export function formatCurrency(value: number): string {
+export function formatCurrency(value: number, digits = 0): string {
   return value.toLocaleString(NUMBER_LOCALE, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
   });
 }
 
