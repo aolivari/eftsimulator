@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { SandboxCreateForm } from './SandboxCreateForm';
 import { SandboxGuestInvite } from './SandboxGuestInvite';
+import { SandboxHistoryPanel } from './SandboxHistoryPanel';
 
 const SANDBOX_NOTICE =
   'Simulador educativo con dinero ficticio y precios de mercado en euros (con mercado cerrado se usa el último cierre). No constituye asesoramiento financiero ni supone órdenes reales.';
@@ -308,18 +309,7 @@ export function SandboxView({
               {renderHistoryPanel ? (
                 renderHistoryPanel(panelProps)
               ) : (
-                <ViewTemplate.Section id="sandbox-history-base" variant="card">
-                  <Card.Body className="space-y-2">
-                    <h3 className="text-base font-semibold text-slate-900">Historial de operaciones</h3>
-                    <p className="text-sm text-slate-600">
-                      Operaciones registradas en el libro:{' '}
-                      <span className="num font-semibold text-slate-900">
-                        {snapshot.operations.length}
-                      </span>
-                      .
-                    </p>
-                  </Card.Body>
-                </ViewTemplate.Section>
+                <SandboxHistoryPanel {...panelProps} />
               )}
             </Tabs.Panel>
           </Tabs.Root>

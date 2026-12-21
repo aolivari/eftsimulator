@@ -556,8 +556,20 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **SBX-17 ("Reiniciar cartera")**: conecta la acción de reinicio/archivado en `renderHeaderActions` o en la vista de cartera y llama a `onReload()` / `onSnapshotChange`.
   - **SBX-18 (portada)**: monta `<SandboxView />` desde `src/features/sandbox` en `src/app/ETFSimulator.tsx` (opcionalmente pasando `onOpenAuth`).
 
+### SBX-15 · Historial de operaciones (`src/features/sandbox/components/SandboxHistoryPanel.tsx`)
+- **Componente y conexión**: `SandboxHistoryPanel` implementa `SandboxPanelProps`, se reexporta desde `src/features/sandbox/index.ts` y queda conectado como panel por defecto de `Tabs.Panel value="history"` en `SandboxView` (manteniendo el slot opcional `renderHistoryPanel`).
+- **Orden y filtros**: ordena `snapshot.operations` por `executedAt` descendente (en empate de marca temporal, orden inverso al de inserción para dejar arriba la última operación añadida). Permite filtrar por `Todas`, `Compras`, `Ventas`, `Aportaciones`, `Dividendos` y `Comisiones y custodia` (`fee` y `custody`).
+- **Presentación contable**: muestra fecha y hora en formato `es-ES`, tipo con `Badge` sobrio (`slate`), ETF (`ticker` + nombre de `getSandboxEtf` o `—` en gris si no aplica), detalle operativo (participaciones a 4 decimales × precio en compras/ventas; bruto y retención `19 %` en dividendos), impacto en efectivo e importe bruto, y comisión (`0,00 €` y cualquier cero en `text-slate-500`), con cifras en `.num` y `formatCurrency(value, 2)` (`src/shared/utils/index.ts`).
+- **Responsive y estados vacíos**: tarjetas compactas en móvil (`md:hidden`) sin scroll horizontal y tabla contable en escritorio (`hidden md:block`), además de estados vacíos en español tanto sin operaciones como sin resultados para el filtro activo.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-15 · hydrogen · en revisión
+- Hecho: creado `src/features/sandbox/components/SandboxHistoryPanel.tsx` (orden descendente con desempate inverso de inserción, filtros por tipo, detalle operativo a 4 decimales en compras/ventas y retención del 19 % en dividendos, importes/comisiones con `.num` y `formatCurrency`, ceros en `text-slate-500`, estados vacíos y vista móvil a 375 px + tabla de escritorio), conectado por defecto en `SandboxView.tsx` y reexportado en `src/features/sandbox/index.ts`. Añadido parámetro opcional `digits = 0` a `formatCurrency` en `src/shared/utils/index.ts`.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-15". `formatCurrency(value, 2)` mantiene compatibilidad completa con las llamadas existentes de 1 argumento (`digits = 0`).
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/shared/utils/index.ts`, `src/features/sandbox/components/SandboxHistoryPanel.tsx` (nuevo), `src/features/sandbox/components/SandboxView.tsx`, `src/features/sandbox/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-12 · helium · en revisión
 - Hecho: creada la feature `src/features/sandbox/` respetando `eslint-plugin-boundaries` (`types.ts`, `services/sandboxService.ts`, `components/SandboxGuestInvite.tsx`, `components/SandboxCreateForm.tsx`, `components/SandboxView.tsx` e `index.ts`), sin tocar `src/app/ETFSimulator.tsx`.
