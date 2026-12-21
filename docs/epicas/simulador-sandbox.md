@@ -40,7 +40,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | fusionada | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
 | SBX-10 | API del sandbox: crear cartera y operar | neon | SBX-02, SBX-03, SBX-04, SBX-09 | fusionada | — | [#48](https://github.com/aolivari/eftsimulator/pull/48) |
 | SBX-11 | Devengo al abrir: aportaciones, custodia y dividendos | sonet | SBX-06, SBX-07, SBX-10 | pendiente | — | — |
-| SBX-12 | Feature sandbox y alta de cartera | sonet | SBX-10 | pendiente | — | — |
+| SBX-12 | Feature sandbox y alta de cartera | helium | SBX-10 | fusionada | — | [#50](https://github.com/aolivari/eftsimulator/pull/50) |
 | SBX-13 | Pantalla "Mi cartera" | sonet | SBX-08, SBX-12 | pendiente | — | — |
 | SBX-14 | Pantalla "Mercado": comprar y vender | sonet | SBX-12 | pendiente | — | — |
 | SBX-15 | Historial de operaciones | flash | SBX-12 | pendiente | — | — |
