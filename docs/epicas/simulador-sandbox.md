@@ -32,12 +32,12 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | fusionada | — | [#35](https://github.com/aolivari/eftsimulator/pull/35) |
 | SBX-02 | Catálogo cerrado de ETF en euros | flash | — | fusionada | — | [#36](https://github.com/aolivari/eftsimulator/pull/36) |
 | SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | fusionada | — | [#40](https://github.com/aolivari/eftsimulator/pull/40) |
-| SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
-| SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | pendiente | — | — |
-| SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | pendiente | — | — |
+| SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | fusionada | — | [#42](https://github.com/aolivari/eftsimulator/pull/42) |
+| SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | fusionada | — | [#43](https://github.com/aolivari/eftsimulator/pull/43) |
+| SBX-06 | Dividendos de los ETF de distribución | sonet | SBX-03 | fusionada | — | [#44](https://github.com/aolivari/eftsimulator/pull/44) |
 | SBX-07 | Aportaciones mensuales y plan automático de referencia | sonet | SBX-03, SBX-04 | pendiente | — | — |
-| SBX-08 | Métricas de la cartera | sonet | SBX-03 | pendiente | — | — |
-| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | en revisión | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
+| SBX-08 | Métricas de la cartera | sonet | SBX-03 | fusionada | — | [#45](https://github.com/aolivari/eftsimulator/pull/45) |
+| SBX-09 | Tablas de Supabase y escritura atómica | opus | SBX-01 | fusionada | — | [#41](https://github.com/aolivari/eftsimulator/pull/41) |
 | SBX-10 | API del sandbox: crear cartera y operar | opus | SBX-02, SBX-03, SBX-04, SBX-09 | pendiente | — | — |
 | SBX-11 | Devengo al abrir: aportaciones, custodia y dividendos | sonet | SBX-06, SBX-07, SBX-10 | pendiente | — | — |
 | SBX-12 | Feature sandbox y alta de cartera | sonet | SBX-10 | pendiente | — | — |
