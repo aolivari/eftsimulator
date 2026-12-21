@@ -282,7 +282,18 @@ Reordenar la navegación: Sandbox y Campaña delante; calculadora como herramien
 
 ### Fase 2 · Campaña: máquina del tiempo
 
-#### SBX-19 · Instantánea de series históricas para la campaña
+#### SBX-03 · Motor del libro (`src/engine/sandbox/ledger.ts`)
+- **Derivar el estado**: `deriveLedgerState(operations, options?)` aplica las operaciones en orden de alta y devuelve `{ ok: true, state }` o el rechazo con `index` y `operationId` de la operación inválida (incluye `duplicate` si se repite una `idempotencyKey`). `applyOperation(state, op, options?)` aplica una sola sin mutar el estado de entrada. `appendOperation(operations, op, options?)` es lo que debe llamar la API (SBX-10) antes de guardar: rechaza claves repetidas y valida contra el estado derivado.
+- **Validación estricta, sin redondeo silencioso**: importes al céntimo y participaciones a 4 decimales; lo que tenga más decimales, sea ≤ 0, `NaN` o infinito se rechaza (`invalid_amount` / `invalid_shares`). La comisión puede ser 0. En `buy`/`sell`, `amount` debe ser exactamente `roundEur(shares × price)` (usa `orderAmount`). En `dividend`, `netAmount` debe ser `roundEur(amount × (1 − withholding))` y hace falta tener participaciones del ticker.
+- **Efectivo**: ninguna operación deja el efectivo en negativo. La compra exige `amount + fee ≤ cash`; la venta cobra su comisión del importe (si no llega, del efectivo); `fee` y `custody` sueltas también exigen efectivo suficiente: **SBX-04/SBX-11 deben limitar o aplazar la custodia** si no hay efectivo, porque una operación así haría inválido el libro.
+- **Construir órdenes**: `quoteBuy(state, { ticker, price, fee, shares | budget })` y `quoteSell(state, { ticker, price, fee, shares? })` devuelven `{ ticker, shares, price, amount, fee, cashAfter }` listos para crear la operación (con `budget`, participaciones máximas hacia abajo, comisión incluida; `quoteSell` sin `shares` vende toda la posición). La comisión la calcula el llamador (SBX-04).
+- **FIFO**: la venta consume los lotes más antiguos; la comisión de compra de un lote se reparte en proporción a las participaciones que quedan (sin perder céntimos). `consumeFifo(lots, shares)` devuelve `{ consumed, remaining }` para que SBX-05 calcule el coste de lo vendido.
+- **Catálogo**: `options.isKnownTicker` (p. ej. `isSandboxTicker`) rechaza compras fuera del catálogo con `unknown_ticker`. El motor no importa el catálogo; `Position.assetClass`/`dividendPolicy` los rellena el llamador y se conservan al aplicar operaciones.
+- **Valoración**: `valuePositions(state, prices)` valora a mercado y devuelve `missingPrices` (las posiciones sin precio se valoran a coste y se señalan, nunca en silencio).
+- **Aritmética**: internamente en céntimos y diezmilésimas enteros; utilidades `roundEur`, `roundShares` y `orderAmount` exportadas.
+- **Tests**: `npm run test:sandbox` (`scripts/sandbox/sandbox.test.ts`). Las historias siguientes añaden sus `describe` en ese mismo archivo.
+
+### SBX-19 · Instantánea de series históricas para la campaña
 **Agente:** argon · **Depende de:** —
 
 Datos mensuales fijos en EUR para que todos jueguen lo mismo.
@@ -451,6 +462,12 @@ Completar cuando una historia fija una decisión que otra necesita.
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-03 · opus · en revisión
+- Hecho: motor puro del libro en `src/engine/sandbox/ledger.ts` (derivar estado, aplicar y validar operaciones, FIFO, presupuestos de compra y venta, valoración) y 66 tests con `node --test` en `scripts/sandbox/sandbox.test.ts`, incluidas secuencias aleatorias de compra y venta que comprueban que el redondeo no crea ni destruye dinero. Script `npm run test:sandbox` en `package.json`.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-03". En particular: la API debe usar `appendOperation` y construir órdenes con `quoteBuy`/`quoteSell`; la custodia y las comisiones sueltas no pueden dejar el efectivo en negativo (SBX-04/SBX-11 deciden qué hacer si no hay efectivo); `consumeFifo` está disponible para SBX-05.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/engine/sandbox/ledger.ts` (nuevo), `scripts/sandbox/sandbox.test.ts` (nuevo), `package.json`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-02 · flash · en revisión
 - Hecho: catálogo cerrado en `src/data/sandboxCatalog.ts` con 29 instrumentos UCITS/ETC cotizados en EUR sin apalancados ni inversos, contrastados con las fichas de emisor y verificados en vivo contra Yahoo Finance mediante `scripts/sandbox/verificar-catalogo.mjs` (29/29 con precio válido en EUR).
