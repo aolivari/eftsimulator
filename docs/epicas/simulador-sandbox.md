@@ -502,6 +502,24 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Sin efectivo**: `limitCustodyToCash(amount, cash)` devuelve `{ charge, deferred }`; SBX-11 cobra `charge` como operación `custody` y arrastra `deferred` al siguiente trimestre (decisión de SBX-04: se aplaza, no se pierde ni se deja el libro inválido).
 - `brokers.ts` y `simulation.ts` no se tocan: `runSimulation` da los mismos resultados.
 
+### SBX-20 · Niveles y puntuación de la campaña (`api/_campaign/levels.ts`, `src/engine/sandbox/scoring.ts`, `src/types/sandbox.ts`)
+- **Separación cliente/servidor**: `src/` no importa de `api/_campaign/`. Los tipos compartidos y constantes (`CAMPAIGN_INITIAL_CAPITAL = 10_000`, `CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION = 300`, `CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION = 0`, `CAMPAIGN_HISTORY_LEVEL_IDS`, `CAMPAIGN_LIVE_CHALLENGE_IDS`) viven en `src/types/sandbox.ts` (reexportado por `src/types/index.ts`). Las etiquetas anónimas canónicas (`CAMPAIGN_ASSET_LABELS` y `CAMPAIGN_ASSET_OPTIONS`: `"Bolsa mundial"`, `"S&P 500"`, `"Tecnología"`, `"Bonos"`, `"Oro"`, `"Bolsa defensiva"`, `"Monetario"`) y el motor puro viven en `src/engine/sandbox/scoring.ts`. Las fechas reales y textos revelados viven solo en `api/_campaign/levels.ts`.
+- **5 niveles históricos (`CAMPAIGN_HISTORY_LEVELS`)**: todos con `10.000 €` iniciales, `300 €/mes`, las 7 clases de activo y **0 huecos `null`** en `api/_campaign/series.json`:
+  1. `'2008'` (`order: 1`, `2008-03..2009-12`, 22 meses, `maxDrawdownLimit: 0.30`): arranca en `2008-03` —primer mes con dato de `ACWI` (`global_equity`) sin rellenar huecos (SBX-19)— y captura el pico de mayo de 2008, la quiebra de Lehman Brothers en otoño de 2008, el suelo de febrero-marzo de 2009 (caída de `global_equity` del ~40,7 % en EUR) y el rebote inicial.
+  2. `'2011'` (`order: 2`, `2011-01..2012-12`, 24 meses, `maxDrawdownLimit: 0.15`): crisis de deuda de la eurozona (caída de `global_equity` del ~18,0 % en EUR).
+  3. `'2013-2017'` (`order: 3`, `2013-01..2017-12`, 60 meses, `maxDrawdownLimit: 0.16`): expansión tranquila (+82,5 % en `global_equity` en EUR con corrección puntual del ~13,9 % en 2015; oro −30,3 %).
+  4. `'2020'` (`order: 4`, `2020-01..2021-12`, 24 meses, `maxDrawdownLimit: 0.20`): desplome mensual del ~19,9 % en pandemia y rápido rebote.
+  5. `'2022'` (`order: 5`, `2022-01..2023-12`, 24 meses, `maxDrawdownLimit: 0.11`): subida de inflación y tipos con caída simultánea de bolsa (~11,7 %), bonos (~11,4 %) y tecnología (~23,2 %).
+- **Ocultación durante la partida (para SBX-21/24/27/28)**: antes de terminar (`status === 'active'`), la API solo debe enviar `toPublicCampaignLevel(level)` / `listPublicCampaignHistoryLevels()` (`CampaignLevelPublicMeta`: `"Nivel 1"`..`"Nivel 5"`, sin `startMonth`, `endMonth` ni `reveal`). `level.reveal` (`CampaignLevelRevealMeta`: `periodLabel`, `historicalTitle`, `historicalContext`, `revealedInstruments`) se envía únicamente con `status === 'finished'`. Nota para SBX-21/28: `id` (`'2008'`, `'2011'`, etc.) se guarda en `sandbox_portfolios.level`; la interfaz debe mostrar `publicTitle` (`"Nivel 1"`..`"Nivel 5"`) hasta finalizar.
+- **Compatibilidad con retos en vivo (SBX-25)**: `CampaignLevelPublicMeta` soporta `kind: 'history' | 'live'`, `durationMonths: number | null`, `durationDays: number | null` y `minAssetClasses?: number`; `evaluateCampaignScore` y `scoreCampaignPortfolio` aplican la misma regla de estrellas.
+- **Regla exacta de estrellas (`CampaignStars = 0 | 1 | 2 | 3`, progresiva/acumulativa)**:
+  - `0`: partida no terminada (`!completed`); `criteria` devuelve `{ completed: false, withinDrawdownLimit: false, beatBenchmark: false }`.
+  - `1`: partida terminada (`completed`), pero superó el límite de caída (`userMaxDrawdown > maxDrawdownLimit`, usando `maxDrawdown(twr.series).depth` de SBX-08 con tolerancia `1e-9`). Si aun así batió al plan automático, `stars` sigue siendo `1` (no superó el control de riesgo del nivel) y `criteria.beatBenchmark` queda en `true` para que SBX-24 pueda describir el hecho.
+  - `2`: partida terminada y `userMaxDrawdown <= maxDrawdownLimit`, pero `roundEur(userFinalValue) < roundEur(benchmarkFinalValue)`.
+  - `3`: partida terminada, `userMaxDrawdown <= maxDrawdownLimit` y `roundEur(userFinalValue) >= roundEur(benchmarkFinalValue)`.
+  - **Operar más no suma ni resta puntos**: el recuento de operaciones no interviene en `evaluateCampaignScore` ni en `scoreCampaignPortfolio`.
+- **Desbloqueo secuencial**: `bestStarsByLevel(attempts)`, `buildCampaignProgress(bestStars, orderedLevelIds?)`, `isCampaignLevelUnlocked`, `nextUnlockedCampaignLevel` y `totalCampaignStars`. El nivel 1 está abierto de inicio; el nivel `N+1` exige que el nivel `N` esté desbloqueado y tenga `bestStars >= 1` (prefijo contiguo sin saltos).
+
 ### SBX-10 · API del sandbox (`api/sandbox.ts`, `api/_sandbox/*`, `src/engine/sandbox/orders.ts`)
 - **Único endpoint**: `GET | POST /api/sandbox` con parámetro `action` (query o cuerpo JSON). Los módulos internos `api/_sandbox/{service,quotes,store}.ts` no consumen funciones serverless en Vercel (carpeta `_sandbox`). Compatible tanto con Vercel (`req.body` pre-parseado) como con `npm run dev` en `vite.config.ts` (stream `IncomingMessage`).
 - **Autenticación**: cabecera obligatoria `Authorization: Bearer <token>` validada en servidor con `supabase.auth.getUser(token)`; cualquier `userId` del cliente se ignora. Persistencia vía `SUPABASE_SERVICE_ROLE_KEY` llamando a las RPC `sandbox_create_portfolio` y `sandbox_append_operations` (SBX-09).
@@ -527,8 +545,15 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **Precios y series para SBX-11, SBX-16 y SBX-20**: `createPriceResolver(points, { fallbackToEarliest? })` resuelve el último cierre disponible `<= at`; `valueLedgerAt(operations, date, prices)` valora cualquier libro en un corte; `buildValuationSeries(operations, timeline)` y `valueBenchmarkSeries(benchmark, vwcePrices)` devuelven `{ points: LedgerValuationSnapshot[], hasMissingPrices }` donde cada punto extiende `ValuationPoint` (`{ date, value, cash, positionsValue, totalDeposited, missingPrices }`), listo para pintar las tres curvas de SBX-16 (cartera, plan automático y capital aportado) y para pasar `points` directamente a `computePortfolioMetrics` (SBX-08) en SBX-13 y SBX-20.
 
 
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-20 · carbon · en revisión
+- Hecho: tipos de niveles, revelación, estrellas y progreso en `src/types/sandbox.ts` (reexportados en `src/types/index.ts`); motor puro de puntuación y desbloqueo secuencial en `src/engine/sandbox/scoring.ts`; definición en servidor de los 5 niveles históricos (`2008`, `2011`, `2013-2017`, `2020`, `2022`) con 10.000 € + 300 €/mes y etiquetas anónimas educativas en `api/_campaign/levels.ts`; 17 tests nuevos en `scripts/sandbox/sandbox.test.ts` (139/139 en verde), incluyendo verificación programática de 0 huecos `null` contra `api/_campaign/series.json` y demostración de que 1 frente a 50 operaciones dan idéntica puntuación.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-20". El nivel `2008` arranca en `2008-03` (`2008-03..2009-12`, 22 meses) porque `ACWI` es `null` antes de `2008-03` en `series.json`. Las estrellas `1..3` son progresivas/acumulativas (3 estrellas exigen terminar, respetar `maxDrawdownLimit` e igualar o superar el valor final del plan automático) y `criteria` expone las 3 banderas individuales para SBX-24. SBX-21 debe usar `toPublicCampaignLevel` durante la partida y adjuntar `level.reveal` solo al terminar; SBX-25 reutiliza `CampaignLevelPublicMeta` (`kind: 'live'`, `durationDays`, `minAssetClasses`) y `scoreCampaignPortfolio`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/types/sandbox.ts`, `src/engine/sandbox/scoring.ts` (nuevo), `api/_campaign/levels.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-10 · neon · en revisión
 - Hecho: endpoint único `api/sandbox.ts` con servicio desacoplado en `api/_sandbox/{service,quotes,store}.ts` (acciones `create`, `state`/`get`, `buy`, `sell` y `quote`), constructor puro de órdenes con comisión por bróker `src/engine/sandbox/orders.ts` (`quoteBrokerBuy`, `quoteBrokerSell`) y batería de 19 tests en `scripts/sandbox/sandbox.test.ts` (141 en total, todos en verde).
@@ -541,6 +566,7 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-07". SBX-11 usa `resolvePortfolioStartedAt` + `planContributions` en el devengo al abrir; SBX-16 usa `buildBenchmarkFromOperations`, `createPriceResolver`, `buildValuationSeries` y `valueBenchmarkSeries`; SBX-20 reutiliza `buildBenchmark`/`buildBenchmarkFromOperations` (con `validateCatalog: false` si usa ticker sintético de clase de activo o con `VWCE` directo) y `valueBenchmarkSeries` + `computePortfolioMetrics` para evaluar la 3.ª estrella.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/engine/sandbox/contributions.ts` (nuevo), `src/engine/sandbox/benchmark.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
 
 
 ### 2026-12-21 · SBX-08 · sonet · en revisión
