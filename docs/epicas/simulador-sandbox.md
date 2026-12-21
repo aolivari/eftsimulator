@@ -29,8 +29,8 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 
 | # | Historia | Agente | Depende de | Estado | Rama | PR |
 |---|---|---|---|---|---|---|
-| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | en revisión | ai/sonet/hu-20-sonet-sbx-01-tipos-y-contratos | — |
-| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | en revisión | ai/flash/hu-21-flash-sbx-02-catalogo-cerrado- | — |
+| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | fusionada | — | [#35](https://github.com/aolivari/eftsimulator/pull/35) |
+| SBX-02 | Catálogo cerrado de ETF en euros | flash | — | en revisión | ai/flash/hu-21-flash-sbx-02-catalogo-cerrado- | [#36](https://github.com/aolivari/eftsimulator/pull/36) |
 | SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | pendiente | — | — |
 | SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
 | SBX-05 | Impuestos estimados sobre plusvalías (FIFO) | opus | SBX-03 | pendiente | — | — |
@@ -47,7 +47,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-16 | Gráfica: tu cartera frente al plan automático | sonet | SBX-07, SBX-11, SBX-13 | pendiente | — | — |
 | SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
 | SBX-18 | El sandbox pasa a ser la portada | opus | SBX-13, SBX-14 | pendiente | — | — |
-| SBX-19 | Instantánea de series históricas para la campaña | argon | — | pendiente | — | — |
+| SBX-19 | Instantánea de series históricas para la campaña | argon | — | fusionada | — | [#37](https://github.com/aolivari/eftsimulator/pull/37) |
 | SBX-20 | Niveles y puntuación de la campaña | sonet | SBX-08 | pendiente | — | — |
 | SBX-21 | API de la máquina del tiempo | opus | SBX-11, SBX-19, SBX-20 | pendiente | — | — |
 | SBX-22 | Mapa de niveles | sonet | SBX-21 | pendiente | — | — |
@@ -435,6 +435,20 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Cobertura**: las 7 clases de activo, sin apalancados ni inversos, con 7 ETFs de distribución (`VWRL`, `VUSA`, `IUSA`, `EQQQ`, `VHYL`, `IEAC`, `EUNH`).
 - **Verificación**: `node scripts/sandbox/verificar-catalogo.mjs` comprueba integridad y precio en vivo en EUR en Yahoo Finance.
 
+### SBX-19 · Instantánea de series históricas (`api/_campaign/series.json`)
+- Ubicación: `api/_campaign/series.json` (solo servidor; la carpeta `_campaign` impide que Vercel lo exponga como función y no entra en el bundle de Vite).
+- Estructura principal:
+  - `generado` (ISO), `fechaInstantanea` (`YYYY-MM-DD`), `fuente` (origen, método, símbolo FX `EURUSD=X`, fórmula `precioEur = precioUsd / eurusdDelMes`, notas).
+  - `rango`: `{ desde: "2006-01", hasta: "2026-11", totalMeses: 251 }`.
+  - `resumenHuecos`: `{ politica: "sin_relleno", cambioEurUsd, seriesConHuecos }`.
+  - `meses`: `string[]` (`YYYY-MM` estrictamente ordenado, sin el mes en curso).
+  - `cambioEurUsd`: `(number | null)[]` alineado con `meses` (USD por 1 EUR, 6 decimales).
+  - `series`: diccionario por `AssetClass` (`global_equity`, `sp500`, `tech`, `bonds`, `gold`, `defensive_equity`, `cash`), cada una con `ticker`, `divisaOrigen`, `tipoPrecio`, `primerMesConDato`, `ultimoMesConDato`, `mesesConDato`, `huecos` (`string[]`) y `preciosEur` (`(number | null)[]`, 4 decimales, alineado con `meses`, basado en `adjclose`).
+- Huecos reales sin rellenar (relevante para SBX-20/21):
+  - `global_equity` (`ACWI`): 26 meses sin dato (`2006-01..2008-02`); empieza en `2008-03`.
+  - `cash` (`BIL`): 16 meses sin dato (`2006-01..2007-04`); empieza en `2007-05`.
+  - Resto (`sp500`, `tech`, `bonds`, `gold`, `defensive_equity`) y `EURUSD=X`: 0 huecos (`2006-01..2026-11`).
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
@@ -443,6 +457,15 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-02". `yahooSymbol` fija el símbolo exacto en EUR para que `api/sandbox.ts` consulte un único símbolo sin ambigüedad de divisa. `WCBR` corresponde a *WisdomTree Cybersecurity UCITS ETF USD Acc* (`IE00BLPK3577`, `WCBR.MI`, TER `0.45`) y los TER de Vanguard (`VWCE`, `VWRL`, `VAGF`), `SXRV`, `XGLE`, `IEAC` y `EQQQ` reflejan los vigentes en las fichas de emisor.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/data/sandboxCatalog.ts`, `scripts/sandbox/verificar-catalogo.mjs`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+### 2026-12-21 · SBX-19 · argon · en revisión
+- Hecho: Creado `scripts/sandbox/generar-series.mjs` (lee `ASSET_CLASS_PROXIES` directamente de `api/history.ts`, descarga velas mensuales `1mo` desde `2006-01` hasta el último mes cerrado en Yahoo Finance, convierte USD a EUR con `EURUSD=X` de cada mes, conserva huecos como `null` sin rellenarlos, informa de huecos y escribe de forma atómica) y generada la instantánea `api/_campaign/series.json` (40,4 KB, 251 meses: `2006-01`..`2026-11`).
+- Decisiones que afectan a otras historias:
+  - El nivel `2008` (SBX-20/21) debe tener en cuenta que `global_equity` (`ACWI`) arranca en `2008-03` (faltan `2006-01..2008-02`, 26 meses), mientras que `cash` (`BIL`) arranca en `2007-05` (faltan `2006-01..2007-04`, 16 meses). Si un nivel de 2008 empieza antes de `2008-03`, `global_equity` será `null` en esos meses; o se arranca el nivel en `2008-03` o se omite esa clase en ese nivel.
+  - Los precios guardados son `adjclose` en EUR (rentabilidad total, reflejan dividendos y splits) alineados 1:1 con `meses`.
+  - `api/_campaign/series.json` no se importa en `src/` ni consume slot de función serverless en Vercel.
+- Pendiente o bloqueo: `npm run test:sandbox` aún no existe en `package.json` porque se introduce en SBX-03 (no se añadió a `package.json` para evitar conflictos con SBX-03).
+- Archivos tocados: `scripts/sandbox/generar-series.mjs` (nuevo), `api/_campaign/series.json` (nuevo), `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-01 · sonet · en revisión
 - Hecho: tipos del libro en `src/types/sandbox.ts` y reexportados desde `src/types/index.ts`; contrato anotado en "Contratos entre historias".
