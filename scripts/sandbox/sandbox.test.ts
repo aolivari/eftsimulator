@@ -1104,6 +1104,508 @@ describe('SBX-08 · Métricas de la cartera', () => {
   });
 });
 
+// ─── SBX-07 · Aportaciones mensuales y plan automático de referencia ─────────
+
+const contributions = await import('../../src/engine/sandbox/contributions.ts');
+const {
+  INITIAL_DEPOSIT_KEY,
+  contributionDueDate,
+  contributionIdempotencyKey,
+  contributionPeriod,
+  dueContributionSchedule,
+  planContributions,
+  resolvePortfolioStartedAt,
+} = contributions;
+
+const benchmarkModule = await import('../../src/engine/sandbox/benchmark.ts');
+const {
+  BENCHMARK_ETF,
+  BENCHMARK_TICKER,
+  buildBenchmark,
+  buildBenchmarkFromOperations,
+  buildValuationSeries,
+  calculateBenchmarkOrderFee,
+  createPriceResolver,
+  extractDeposits,
+  quoteBenchmarkBuy,
+  valueBenchmarkSeries,
+  valueLedgerAt,
+} = benchmarkModule;
+
+const catalogModule = await import('../../src/data/sandboxCatalog.ts');
+const { isSandboxTicker } = catalogModule;
+
+describe('SBX-07 · Aportaciones mensuales y plan automático de referencia', () => {
+  describe('Aportaciones mensuales (contributions.ts)', () => {
+    it('varios meses sin abrir: genera todas las atrasadas con su executedAt real y es idempotente al reevaluar', () => {
+      const startedAt = '2026-01-15T10:30:00.000Z';
+      const initialOp: DepositOperation = {
+        id: 'init-1',
+        portfolioId: 'p-sbx',
+        executedAt: startedAt,
+        idempotencyKey: INITIAL_DEPOSIT_KEY,
+        type: 'deposit',
+        amount: 10000,
+      };
+
+      // El usuario no abre la cartera durante más de 6 meses (hasta el 25 de julio).
+      const firstOpen = planContributions({
+        portfolioId: 'p-sbx',
+        startedAt,
+        asOf: '2026-07-25T18:00:00.000Z',
+        monthlyContribution: 300,
+        existingOperations: [initialOp],
+      });
+
+      assert.equal(firstOpen.dueCount, 6);
+      assert.equal(firstOpen.skippedKeys.length, 0);
+      assert.deepEqual(
+        firstOpen.operations.map((op) => [op.idempotencyKey, op.executedAt, op.amount]),
+        [
+          ['contribution:2026-02', '2026-02-15T10:30:00.000Z', 300],
+          ['contribution:2026-03', '2026-03-15T10:30:00.000Z', 300],
+          ['contribution:2026-04', '2026-04-15T10:30:00.000Z', 300],
+          ['contribution:2026-05', '2026-05-15T10:30:00.000Z', 300],
+          ['contribution:2026-06', '2026-06-15T10:30:00.000Z', 300],
+          ['contribution:2026-07', '2026-07-15T10:30:00.000Z', 300],
+        ],
+      );
+
+      let ledgerOps: LedgerOperation[] = [initialOp, ...firstOpen.operations];
+      assert.equal(derive(ledgerOps).totalDeposited, 10000 + 6 * 300);
+
+      // Reabrir dos veces el mismo día o días después antes del siguiente mes no duplica nada.
+      const secondOpen = planContributions({
+        portfolioId: 'p-sbx',
+        startedAt,
+        asOf: '2026-08-15T10:29:59.999Z',
+        monthlyContribution: 300,
+        existingOperations: ledgerOps,
+      });
+      assert.equal(secondOpen.operations.length, 0);
+      assert.equal(secondOpen.skippedKeys.length, 6);
+      assert.equal(secondOpen.dueCount, 6);
+
+      // Un milisegundo después, al cumplirse agosto y septiembre, solo añade las 2 nuevas.
+      const thirdOpen = planContributions({
+        portfolioId: 'p-sbx',
+        startedAt,
+        asOf: '2026-09-20T09:00:00.000Z',
+        monthlyContribution: 300,
+        existingOperations: ledgerOps,
+      });
+      assert.deepEqual(
+        thirdOpen.operations.map((op) => op.idempotencyKey),
+        ['contribution:2026-08', 'contribution:2026-09'],
+      );
+      assert.equal(thirdOpen.skippedKeys.length, 6);
+      ledgerOps = [...ledgerOps, ...thirdOpen.operations];
+      assert.equal(derive(ledgerOps).totalDeposited, 10000 + 8 * 300);
+
+      // Intentar forzar una operación ya existente en appendOperation también se rechaza por clave.
+      expectReject(appendOperation(ledgerOps, firstOpen.operations[0]), 'duplicate');
+    });
+
+    it('alta en día 31 y años bisiestos: ajusta fin de mes sin arrastrar el día 28 a los meses siguientes', () => {
+      // 2024 es bisiesto (febrero 29 días); 2025 no (febrero 28 días).
+      const leapStart = '2024-01-31T08:15:00.000Z';
+      const schedule = dueContributionSchedule({
+        startedAt: leapStart,
+        asOf: '2025-03-31T08:15:00.000Z',
+      });
+
+      assert.equal(schedule.length, 14);
+      assert.equal(schedule[0].dueAt, '2024-02-29T08:15:00.000Z');
+      assert.equal(schedule[0].idempotencyKey, 'contribution:2024-02');
+      assert.equal(schedule[1].dueAt, '2024-03-31T08:15:00.000Z');
+      assert.equal(schedule[2].dueAt, '2024-04-30T08:15:00.000Z');
+      assert.equal(schedule[3].dueAt, '2024-05-31T08:15:00.000Z');
+      // Mes 13 = febrero de 2025 (no bisiesto → día 28), mes 14 = marzo 2025 (vuelve al 31).
+      assert.equal(schedule[12].dueAt, '2025-02-28T08:15:00.000Z');
+      assert.equal(schedule[13].dueAt, '2025-03-31T08:15:00.000Z');
+
+      // Alta el 29 de febrero en año bisiesto: 28 feb en años normales y 29 feb cuatro años después.
+      const feb29 = '2024-02-29T12:00:00.000Z';
+      assert.equal(contributionDueDate(feb29, 12), '2025-02-28T12:00:00.000Z');
+      assert.equal(contributionDueDate(feb29, 48), '2028-02-29T12:00:00.000Z');
+    });
+
+    it('normaliza fechas con huso horario a UTC sin duplicar meses', () => {
+      // 2026-02-01T00:30:00+02:00 equivale a 2026-01-31T22:30:00.000Z (enero en UTC).
+      const plan = planContributions({
+        portfolioId: 'p-tz',
+        startedAt: '2026-02-01T00:30:00+02:00',
+        asOf: '2026-03-31T22:30:00.000Z',
+        monthlyContribution: 150.5,
+      });
+      assert.deepEqual(
+        plan.operations.map((o) => [o.idempotencyKey, o.executedAt]),
+        [
+          ['contribution:2026-02', '2026-02-28T22:30:00.000Z'],
+          ['contribution:2026-03', '2026-03-31T22:30:00.000Z'],
+        ],
+      );
+    });
+
+    it('monthlyContribution <= 0 o asOf anterior al primer mes no generan aportaciones', () => {
+      const base = {
+        portfolioId: 'p-zero',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        asOf: '2026-12-31T00:00:00.000Z',
+      };
+      assert.deepEqual(planContributions({ ...base, monthlyContribution: 0 }), {
+        operations: [],
+        skippedKeys: [],
+        dueCount: 0,
+      });
+      assert.deepEqual(planContributions({ ...base, monthlyContribution: -100 }), {
+        operations: [],
+        skippedKeys: [],
+        dueCount: 0,
+      });
+      assert.deepEqual(
+        planContributions({
+          portfolioId: 'p-early',
+          startedAt: '2026-03-10T10:00:00.000Z',
+          asOf: '2026-03-10T10:00:00.000Z',
+          monthlyContribution: 250,
+        }).operations,
+        [],
+      );
+      assert.deepEqual(
+        dueContributionSchedule({
+          startedAt: '2026-03-10T10:00:00.000Z',
+          asOf: '2026-02-01T00:00:00.000Z',
+        }),
+        [],
+      );
+    });
+
+    it('resolvePortfolioStartedAt prioriza executedAt de initial-deposit (máquina del tiempo) sobre createdAt', () => {
+      const portfolio = { createdAt: '2026-12-21T16:00:00.000Z' };
+      const simulatedInit: DepositOperation = {
+        id: 'op-init',
+        portfolioId: 'p-camp',
+        executedAt: '2008-03-01T00:00:00.000Z',
+        idempotencyKey: INITIAL_DEPOSIT_KEY,
+        type: 'deposit',
+        amount: 10000,
+      };
+      assert.equal(resolvePortfolioStartedAt(portfolio, [simulatedInit]), '2008-03-01T00:00:00.000Z');
+      assert.equal(resolvePortfolioStartedAt(portfolio, []), '2026-12-21T16:00:00.000Z');
+    });
+
+    it('rechaza fechas o importes con formato inválido', () => {
+      assert.throws(() => contributionPeriod('fecha-mala'));
+      assert.throws(() => contributionIdempotencyKey('2026-13'));
+      assert.throws(() => contributionDueDate('2026-01-01T00:00:00.000Z', 0));
+      assert.throws(() =>
+        planContributions({
+          portfolioId: 'p1',
+          startedAt: 'no-iso',
+          asOf: '2026-05-01T00:00:00.000Z',
+          monthlyContribution: 100,
+        }),
+      );
+      assert.throws(() =>
+        planContributions({
+          portfolioId: 'p1',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          asOf: '2026-05-01T00:00:00.000Z',
+          monthlyContribution: 100.123,
+        }),
+      );
+      assert.throws(() =>
+        planContributions({
+          portfolioId: 'p1',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          asOf: '2026-05-01T00:00:00.000Z',
+          monthlyContribution: Number.NaN,
+        }),
+      );
+    });
+  });
+
+  describe('Plan automático de referencia en VWCE (benchmark.ts)', () => {
+    const priceSeries = [
+      { date: '2026-01-15T00:00:00.000Z', price: 120.0 },
+      { date: '2026-02-15T00:00:00.000Z', price: 125.5 },
+      { date: '2026-03-15T00:00:00.000Z', price: 118.25 },
+      { date: '2026-04-01T00:00:00.000Z', price: 121.0 },
+      { date: '2026-04-15T00:00:00.000Z', price: 124.8 },
+    ];
+    const resolvePrice = createPriceResolver(priceSeries);
+
+    it('el ETF de referencia es VWCE y pertenece al catálogo cerrado SANDBOX_CATALOG', () => {
+      assert.equal(BENCHMARK_TICKER, 'VWCE');
+      assert.equal(BENCHMARK_ETF.ticker, 'VWCE');
+      assert.equal(BENCHMARK_ETF.assetClass, 'global_equity');
+      assert.equal(BENCHMARK_ETF.dividendPolicy, 'acc');
+      assert.ok(isSandboxTicker(BENCHMARK_TICKER));
+    });
+
+    it('construye un libro válido en VWCE para todos los brókers con comisiones exactas y sin saldo negativo', () => {
+      const startedAt = '2026-01-15T10:00:00.000Z';
+      const initial: DepositOperation = {
+        id: INITIAL_DEPOSIT_KEY,
+        portfolioId: 'p1',
+        executedAt: startedAt,
+        idempotencyKey: INITIAL_DEPOSIT_KEY,
+        type: 'deposit',
+        amount: 10000,
+      };
+      const monthly = planContributions({
+        portfolioId: 'p1',
+        startedAt,
+        asOf: '2026-04-15T10:00:00.000Z',
+        monthlyContribution: 300,
+      });
+      const userDeposits = [initial, ...monthly.operations];
+
+      const brokers = ['traderepublic', 'myinvestor', 'ing_active', 'ing_inactive', 'traditional_bank'] as const;
+      for (const brokerId of brokers) {
+        const bm = buildBenchmarkFromOperations({
+          brokerId,
+          userOperations: userDeposits,
+          resolvePrice,
+          asOf: '2026-04-20T00:00:00.000Z',
+        });
+
+        // El libro completo es aceptado por deriveLedgerState con validación de catálogo cerrado.
+        const check = deriveLedgerState(bm.operations, { isKnownTicker: isSandboxTicker });
+        assert.ok(check.ok, check.ok ? '' : `${brokerId}: ${check.reason}`);
+        assert.deepEqual(check.state, bm.state);
+
+        // Equivalencia exacta de ingresos aportados.
+        assert.equal(bm.state.totalDeposited, 10900);
+        assert.ok(bm.state.cash >= 0, `${brokerId}: efectivo negativo`);
+
+        // Todas las compras son de VWCE y su comisión coincide al céntimo con calculateOrderFee.
+        const buys = bm.operations.filter((op): op is BuyOperation => op.type === 'buy');
+        assert.equal(buys.length, 4);
+        for (const b of buys) {
+          assert.equal(b.ticker, 'VWCE');
+          assert.equal(b.fee, calculateOrderFee(brokerId, 'buy', b.amount));
+        }
+      }
+
+      // Verifica diferencias reales de costes entre brókers:
+      const tr = buildBenchmarkFromOperations({ brokerId: 'traderepublic', userOperations: userDeposits, resolvePrice });
+      const trFree = buildBenchmarkFromOperations({
+        brokerId: 'traderepublic',
+        userOperations: userDeposits,
+        resolvePrice,
+        feeOptions: { tradeRepublicSavingsPlanFree: true },
+      });
+      const bank = buildBenchmarkFromOperations({
+        brokerId: 'traditional_bank',
+        userOperations: userDeposits,
+        resolvePrice,
+      });
+      const ingActive = buildBenchmarkFromOperations({
+        brokerId: 'ing_active',
+        userOperations: userDeposits,
+        resolvePrice,
+      });
+      const ingInactive = buildBenchmarkFromOperations({
+        brokerId: 'ing_inactive',
+        userOperations: userDeposits,
+        resolvePrice,
+      });
+
+      assert.equal(tr.state.totalFees, 4); // 4 órdenes × 1 €
+      assert.equal(trFree.state.totalFees, 0); // opción explícita Sparplan 0 €
+      assert.equal(bank.state.totalFees, 48); // 4 órdenes × 12 €
+      assert.equal(ingActive.state.totalCustody, 0); // operó en T1 → 0 € custodia
+      // ing_inactive genera 4,84 € de custodia al cierre de T1, limitada al efectivo sobrante tras marzo.
+      assert.ok(roundEur(ingInactive.state.totalCustody + ingInactive.deferredCustody) === 4.84);
+    });
+
+    it('equivalencia exacta con la cartera del usuario: mismos ingresos y empate a 0,00 € si compra VWCE en las mismas fechas', () => {
+      const t0 = '2026-01-15T10:00:00.000Z';
+      const t1 = '2026-02-15T10:00:00.000Z';
+
+      // Usuario que compra otros ETFs, vende y deja liquidez: totalDeposited debe ser idéntico al benchmark.
+      const activeUserOps: LedgerOperation[] = [
+        { id: 'd0', portfolioId: 'u1', executedAt: t0, idempotencyKey: 'initial-deposit', type: 'deposit', amount: 5000 },
+        { ...buy('SXR8', 5, 500, calculateOrderFee('myinvestor', 'buy', 2500)), executedAt: t0 },
+        { id: 'd1', portfolioId: 'u1', executedAt: t1, idempotencyKey: 'contribution:2026-02', type: 'deposit', amount: 400 },
+        { ...sell('SXR8', 2, 520, calculateOrderFee('myinvestor', 'sell', 1040)), executedAt: t1 },
+      ];
+      const userState = derive(activeUserOps);
+      const bmForActive = buildBenchmarkFromOperations({
+        brokerId: 'myinvestor',
+        userOperations: activeUserOps,
+        resolvePrice,
+      });
+      assert.equal(bmForActive.state.totalDeposited, userState.totalDeposited);
+      assert.equal(extractDeposits(bmForActive.operations).length, 2);
+
+      // Usuario disciplinado que invierte cada ingreso disponible en VWCE en las mismas fechas con el mismo bróker:
+      // debe empatar al céntimo con el benchmark (requisito de la 3.ª estrella en SBX-20).
+      const passiveOps: LedgerOperation[] = [];
+      let passiveState = createEmptyState();
+      const schedule: [string, number][] = [
+        [t0, 10000],
+        [t1, 300],
+      ];
+      for (let idx = 0; idx < schedule.length; idx++) {
+        const [dt, amt] = schedule[idx];
+        const dep: DepositOperation = {
+          id: `pd-${idx}`,
+          portfolioId: 'u2',
+          executedAt: dt,
+          idempotencyKey: `pd-${idx}`,
+          type: 'deposit',
+          amount: amt,
+        };
+        passiveOps.push(dep);
+        passiveState = derive(passiveOps);
+        const p = resolvePrice(dt)!;
+        const q = quoteBenchmarkBuy(passiveState, { brokerId: 'traderepublic', price: p });
+        assert.ok(q.ok);
+        passiveOps.push({
+          id: `pb-${idx}`,
+          portfolioId: 'u2',
+          executedAt: dt,
+          idempotencyKey: `pb-${idx}`,
+          type: 'buy',
+          ticker: 'VWCE',
+          shares: q.quote.shares,
+          price: q.quote.price,
+          amount: q.quote.amount,
+          fee: q.quote.fee,
+        });
+        passiveState = derive(passiveOps);
+      }
+
+      const bmForPassive = buildBenchmarkFromOperations({
+        brokerId: 'traderepublic',
+        userOperations: passiveOps,
+        resolvePrice,
+      });
+      assert.equal(bmForPassive.state.cash, passiveState.cash);
+      assert.equal(bmForPassive.state.totalFees, passiveState.totalFees);
+      assert.equal(bmForPassive.state.positions[0].shares, passiveState.positions[0].shares);
+      const userVal = valuePositions(passiveState, { VWCE: 130 }).totalValue;
+      const bmVal = valuePositions(bmForPassive.state, { VWCE: 130 }).totalValue;
+      assert.equal(userVal, bmVal);
+    });
+
+    it('aportación pequeña que no cubre comisión o fecha sin precio: acumula en efectivo sin saldo negativo y compra en la siguiente', () => {
+      // Banca tradicional cobra 12 € por compra: dos aportaciones de 10 € no alcanzan la primera vez, pero sí la segunda (20 €).
+      const bmSmall = buildBenchmark({
+        brokerId: 'traditional_bank',
+        deposits: [
+          { amount: 10, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'm1' },
+          { amount: 10, executedAt: '2026-02-15T10:00:00.000Z', idempotencyKey: 'm2' },
+        ],
+        resolvePrice,
+      });
+      assert.equal(bmSmall.skippedBuys.length, 1);
+      assert.equal(bmSmall.skippedBuys[0].reason, 'insufficient_cash');
+      assert.equal(bmSmall.skippedBuys[0].availableCash, 10);
+      const buys = bmSmall.operations.filter((op) => op.type === 'buy');
+      assert.equal(buys.length, 1);
+      assert.equal(buys[0].executedAt, '2026-02-15T10:00:00.000Z');
+      assert.ok(bmSmall.state.cash >= 0);
+      assert.equal(bmSmall.state.totalDeposited, 20);
+      assert.equal(bmSmall.state.totalFees, 12);
+
+      // Si el primer ingreso ocurre antes del primer precio disponible, reserva el efectivo e invierte todo en el segundo.
+      const bmMissingPrice = buildBenchmark({
+        brokerId: 'myinvestor',
+        deposits: [
+          { amount: 500, executedAt: '2026-01-05T10:00:00.000Z', idempotencyKey: 'early' },
+          { amount: 300, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'on-price' },
+        ],
+        resolvePrice,
+      });
+      assert.equal(bmMissingPrice.skippedBuys.length, 1);
+      assert.equal(bmMissingPrice.skippedBuys[0].reason, 'missing_price');
+      const mergedBuy = bmMissingPrice.operations.find((op): op is BuyOperation => op.type === 'buy');
+      assert.ok(mergedBuy);
+      // En la segunda fecha invierte los 800 € acumulados (menos 0,12 % de comisión).
+      assert.ok(mergedBuy.amount > 798);
+      assert.ok(bmMissingPrice.state.cash >= 0);
+    });
+
+    it('valora puntualmente y construye series temporales listas para SBX-16 y computePortfolioMetrics (SBX-08)', () => {
+      const bm = buildBenchmark({
+        brokerId: 'traderepublic',
+        deposits: [
+          { amount: 1000, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'initial-deposit' },
+          { amount: 200, executedAt: '2026-02-15T10:00:00.000Z', idempotencyKey: 'contribution:2026-02' },
+        ],
+        resolvePrice,
+      });
+
+      const snapJan = valueLedgerAt(bm.operations, '2026-01-20T00:00:00.000Z', { VWCE: 120 });
+      assert.equal(snapJan.totalDeposited, 1000);
+      assert.equal(snapJan.value, 999); // 1.000 € − 1 € de comisión al mismo precio de 120 €
+
+      const series = valueBenchmarkSeries(bm, [
+        { date: '2026-01-15T23:59:59.000Z', price: 120 },
+        { date: '2026-02-15T23:59:59.000Z', price: 132 }, // +10 % sobre VWCE antes del segundo ingreso
+      ]);
+      assert.equal(series.hasMissingPrices, false);
+      assert.equal(series.points.length, 2);
+      assert.equal(series.points[0].totalDeposited, 1000);
+      assert.equal(series.points[1].totalDeposited, 1200);
+
+      // Compatible directamente con computePortfolioMetrics (SBX-08).
+      const bmMetrics = computePortfolioMetrics(bm.operations, series.points);
+      assert.equal(bmMetrics.totalDeposited, 1200);
+      assert.equal(bmMetrics.costs.fees, 2);
+      assert.ok(bmMetrics.returns.totalReturn > 0.09);
+
+      // buildValuationSeries también funciona aunque las operaciones no vengan en orden cronológico estricto.
+      const outOfOrder: LedgerOperation[] = [
+        { id: 'd2', portfolioId: 'p', executedAt: '2026-02-10T00:00:00.000Z', idempotencyKey: 'd2', type: 'deposit', amount: 500 },
+        { id: 'd1', portfolioId: 'p', executedAt: '2026-01-10T00:00:00.000Z', idempotencyKey: 'd1', type: 'deposit', amount: 1000 },
+      ];
+      const ooSeries = buildValuationSeries(outOfOrder, [
+        { date: '2026-01-15T00:00:00.000Z', prices: {} },
+        { date: '2026-02-15T00:00:00.000Z', prices: {} },
+      ]);
+      assert.deepEqual(ooSeries.points.map((p) => p.value), [1000, 1500]);
+    });
+
+    it('ajusta al céntimo la comisión proporcional en bordes de redondeo y devenga custodia por inactividad sin aportaciones', () => {
+      // Borde de redondeo en ING: sobre 5,01 € la comisión estimada sería 3,01 €, pero sobre el importe real (2,01 €) es 3,00 €.
+      const s501 = derive([{ ...deposit(5.01), executedAt: '2026-01-15T10:00:00.000Z' }]);
+      const qIng = quoteBenchmarkBuy(s501, { brokerId: 'ing_active', price: 1 });
+      assert.ok(qIng.ok);
+      assert.equal(qIng.quote.amount, 2.01);
+      assert.equal(qIng.quote.fee, 3.0);
+      assert.equal(qIng.quote.cashAfter, 0);
+
+      // Cartera sin aportación mensual en ING Plan Activo: T1 paga 0 € de custodia (compró en enero),
+      // T2 no opera y devenga 4,84 € de custodia al cierre de junio (limitada al efectivo sobrante + aplazada).
+      const bmNoMonthly = buildBenchmark({
+        brokerId: 'ing_active',
+        deposits: [{ amount: 10000, executedAt: '2026-01-15T10:00:00.000Z', idempotencyKey: 'initial-deposit' }],
+        resolvePrice,
+        asOf: '2026-07-05T00:00:00.000Z',
+      });
+      assert.ok(deriveLedgerState(bmNoMonthly.operations, { isKnownTicker: isSandboxTicker }).ok);
+      assert.ok(bmNoMonthly.state.cash >= 0);
+      assert.equal(roundEur(bmNoMonthly.state.totalCustody + bmNoMonthly.deferredCustody), 4.84);
+    });
+
+    it('rechaza brókers desconocidos o tickers fuera del catálogo', () => {
+      assert.throws(() => calculateBenchmarkOrderFee('broker_falso', 100), /desconocido/);
+      assert.throws(() =>
+        buildBenchmark({
+          brokerId: 'traderepublic',
+          deposits: [{ amount: 100, executedAt: '2026-01-15T10:00:00.000Z' }],
+          resolvePrice,
+          ticker: 'TQQQ',
+        }),
+      );
+    });
+  });
+});
 
 // ─── SBX-10 · API del sandbox: crear cartera y operar ────────────────────────
 
