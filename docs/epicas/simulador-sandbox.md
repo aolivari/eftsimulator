@@ -29,7 +29,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 
 | # | Historia | Agente | Depende de | Estado | Rama | PR |
 |---|---|---|---|---|---|---|
-| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | pendiente | — | — |
+| SBX-01 | Tipos y contratos del libro de operaciones | sonet | — | en revisión | ai/sonet/hu-20-sonet-sbx-01-tipos-y-contratos | — |
 | SBX-02 | Catálogo cerrado de ETF en euros | flash | — | pendiente | — | — |
 | SBX-03 | Motor del libro: comprar, vender y saldo | opus | SBX-01 | pendiente | — | — |
 | SBX-04 | Comisiones del bróker en compras, ventas y custodia | sonet | SBX-03 | pendiente | — | — |
@@ -419,8 +419,24 @@ Dejar AGENTS.md y README al día.
 ## Contratos entre historias
 Completar cuando una historia fija una decisión que otra necesita.
 
+### SBX-01 · Tipos del libro (`src/types/sandbox.ts`, reexportado desde `src/types/index.ts`)
+- **Fuente de verdad**: solo `LedgerOperation[]` (unión discriminada por `type`: `deposit`, `buy`, `sell`, `fee`, `custody`, `dividend`). Las operaciones son inmutables y solo se añaden. `LedgerState` (efectivo, posiciones, lotes y totales) se deriva siempre de ellas; no se persiste como dato original.
+- **Unidades**: importes en EUR con 2 decimales (`EUR_DECIMALS`); participaciones con 4 (`SHARES_DECIMALS`); precio en EUR por participación. Tasas como fracción (`withholding: 0.19`).
+- **Comisión de orden**: va dentro de `buy`/`sell` (`fee`); `amount` es el importe bruto (participaciones × precio). Una operación `fee` suelta es para comisiones no ligadas a una orden.
+- **Dividendo**: `amount` bruto, `withholding` fracción, `netAmount` entra en efectivo; `exDate` identifica el evento (idempotencia, SBX-06).
+- **Idempotencia**: toda operación lleva `idempotencyKey`.
+- **Lotes FIFO** (`FifoLot`): referencian la operación `buy` de origen y guardan participaciones restantes, precio y comisión proporcional.
+- **Rechazos**: `ApplyOperationResult` devuelve `{ ok: false, code, reason }` con `reason` en español.
+- **Cartera** (`SandboxPortfolio`): `mode` = `sandbox | campaign_history | campaign_live`, `brokerId` (string de `BROKER_CONFIGS`), `level`, `simulatedMonth`, `status` = `active | finished | archived`.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-01 · sonet · en revisión
+- Hecho: tipos del libro en `src/types/sandbox.ts` y reexportados desde `src/types/index.ts`; contrato anotado en "Contratos entre historias".
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-01" (comisión dentro de buy/sell, dividendo con bruto/retención/neto, idempotencyKey en toda operación).
+- Pendiente o bloqueo: ninguno. SBX-20 ampliará este archivo con tipos de niveles y puntuación.
+- Archivos tocados: src/types/sandbox.ts, src/types/index.ts, docs/epicas/simulador-sandbox.md, AI_SUMMARY.md
 
 ```
 ### [fecha] SBX-NN · agente · estado
