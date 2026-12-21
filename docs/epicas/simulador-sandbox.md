@@ -48,7 +48,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
 | SBX-18 | El sandbox pasa a ser la portada | opus | SBX-13, SBX-14 | pendiente | — | — |
 | SBX-19 | Instantánea de series históricas para la campaña | argon | — | fusionada | — | [#37](https://github.com/aolivari/eftsimulator/pull/37) |
-| SBX-20 | Niveles y puntuación de la campaña | sonet | SBX-08 | pendiente | — | — |
+| SBX-20 | Niveles y puntuación de la campaña | carbon | SBX-08 | fusionada | — | [#49](https://github.com/aolivari/eftsimulator/pull/49) |
 | SBX-21 | API de la máquina del tiempo | opus | SBX-11, SBX-19, SBX-20 | pendiente | — | — |
 | SBX-22 | Mapa de niveles | sonet | SBX-21 | pendiente | — | — |
 | SBX-23 | Pantalla de partida | opus | SBX-14, SBX-18, SBX-22 | pendiente | — | — |
