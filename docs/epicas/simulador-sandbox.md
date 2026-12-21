@@ -481,6 +481,12 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Tramos**: `SAVINGS_TAX_BRACKETS` (19/21/23/27/30 % con cortes en 6.000, 50.000, 200.000 y 300.000 €, vigente desde 2025, fuente AEAT citada en el archivo). Se aplica a todos los años, también a los niveles históricos de la campaña. `savingsTax(base)` calcula la cuota de una base.
 - **Fuera del cálculo** (estimación simplificada): regla de los dos meses, arrastre de pérdidas a 4 años, otras rentas del usuario e impuestos latentes de las posiciones sin vender.
 
+### SBX-04 · Comisiones del bróker (`src/engine/sandbox/fees.ts`)
+- **Orden manual**: `calculateOrderFee(brokerId, 'buy' | 'sell', amount, { isPromoEligible? })` devuelve la comisión al céntimo para pasarla a `quoteBuy`/`quoteSell`. ING: 3 € + 0,1 % (0 € solo en compras con `isPromoEligible`; la venta siempre paga); MyInvestor 0,12 %; Trade Republic 1 € por orden manual (no usa la regla de `brokers.ts`, que es la del plan de ahorro); banca tradicional 12 €. Bróker desconocido o importe ≤ 0 lanzan error.
+- **Custodia por trimestre natural (UTC)**: `calendarQuarterOf(iso)`, `calendarQuarter(año, n)`, `previousQuarter`. `calculateCustodyForQuarter({ brokerId, quarter, operations, portfolioValue, etfCount })`. ING Plan Activo no paga si hay al menos una `buy` o `sell` en el trimestre (ingresos, dividendos, comisiones y custodia no cuentan); si no, 4,84 € por ETF con participaciones a cierre. `ing_inactive` siempre paga. Banca tradicional: máx(5 €, 0,20 % / 4 del valor).
+- **Sin efectivo**: `limitCustodyToCash(amount, cash)` devuelve `{ charge, deferred }`; SBX-11 cobra `charge` como operación `custody` y arrastra `deferred` al siguiente trimestre (decisión de SBX-04: se aplaza, no se pierde ni se deja el libro inválido).
+- `brokers.ts` y `simulation.ts` no se tocan: `runSimulation` da los mismos resultados.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
@@ -489,6 +495,12 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-05". SBX-06 debe registrar la retención en `withholding`/`netAmount` (ya lo exige el motor), porque la provisión la resta de la cuota. SBX-08 y SBX-13 toman los impuestos estimados de `estimate.provision` y restan del valor neto con `netValueAfterTaxes`, nunca del efectivo.
 - Pendiente o bloqueo: ninguno. Si se quiere mostrar el impuesto latente ("si vendieras hoy"), es una ampliación de este archivo.
 - Archivos tocados: `src/engine/sandbox/taxes.ts` (nuevo), `src/types/sandbox.ts`, `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+### 2026-12-21 · SBX-04 · sonet · en revisión
+- Hecho: `src/engine/sandbox/fees.ts` con comisión de orden manual por bróker, trimestres naturales, condición de actividad de ING y custodia aplazable si no hay efectivo; 15 tests nuevos en `scripts/sandbox/sandbox.test.ts` (81 en total, todos pasan).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-04". SBX-07 usa `calculateOrderFee` para las compras del plan automático (con Trade Republic cobraría 1 € por orden manual; si se quiere el plan de ahorro gratis, SBX-07 debe decidirlo explícitamente). SBX-11 usa `calculateCustodyForQuarter` y `limitCustodyToCash`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/engine/sandbox/fees.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-09 · opus · en revisión
 - Hecho: sección 5 de `supabase/schema.sql` con `sandbox_portfolios`, `sandbox_operations` (RLS de solo lectura del dueño, sin escritura de cliente, borrado en cascada) y las funciones `sandbox_create_portfolio` y `sandbox_append_operations` (bloqueo `FOR UPDATE`, idempotencia por clave y por evento de dividendo, sin saldo ni participaciones negativas), ejecutables solo por `service_role`. Probado en PGlite 0.6.3 (Postgres 19 en memoria) con stubs de `auth.users`, `auth.uid()` y los roles de Supabase: el esquema se ejecuta dos veces sin error y pasan 27 casos (doble clic, saldo justo, lote que falla a medias, cartera ajena o archivada, decimales de más, RLS, permisos y cascada).

@@ -40,6 +40,17 @@ const {
   valuePositions,
 } = ledger;
 
+const fees = await import('../../src/engine/sandbox/fees.ts');
+const {
+  calculateCustodyForQuarter,
+  calculateOrderFee,
+  calendarQuarter,
+  calendarQuarterOf,
+  limitCustodyToCash,
+  operatedInQuarter,
+  previousQuarter,
+} = fees;
+
 // ─── Utilidades de los tests ─────────────────────────────────────────────────
 
 let seq = 0;
@@ -440,6 +451,131 @@ describe('SBX-03 · Motor del libro: comprar, vender y saldo', () => {
       assert.deepEqual(v.missingPrices, ['SXR8']);
       assert.equal(v.positionsValue, 220 + 300);
       assert.equal(v.totalValue, 220 + 300 + s.cash);
+    });
+  });
+});
+
+// ─── SBX-04 · Comisiones del bróker ──────────────────────────────────────────
+
+describe('SBX-04 · Comisiones del bróker en compras, ventas y custodia', () => {
+  const T1 = calendarQuarter(2026, 1);
+  const at = (iso: string) => ({ executedAt: iso });
+
+  describe('Órdenes manuales', () => {
+    it('Trade Republic cobra 1 € por orden manual, en compra y en venta', () => {
+      assert.equal(calculateOrderFee('traderepublic', 'buy', 250), 1);
+      assert.equal(calculateOrderFee('traderepublic', 'sell', 12000), 1);
+    });
+
+    it('MyInvestor cobra el 0,12 % y la banca tradicional 12 €', () => {
+      assert.equal(calculateOrderFee('myinvestor', 'buy', 1000), 1.2);
+      assert.equal(calculateOrderFee('myinvestor', 'sell', 333.33), 0.4);
+      assert.equal(calculateOrderFee('traditional_bank', 'buy', 50), 12);
+      assert.equal(calculateOrderFee('traditional_bank', 'sell', 50000), 12);
+    });
+
+    it('ING cobra 3 € + 0,1 %; la compra promocionada es gratis pero la venta nunca', () => {
+      assert.equal(calculateOrderFee('ing_active', 'buy', 1000), 4);
+      assert.equal(calculateOrderFee('ing_active', 'buy', 1000, { isPromoEligible: true }), 0);
+      assert.equal(calculateOrderFee('ing_active', 'sell', 1000, { isPromoEligible: true }), 4);
+      assert.equal(calculateOrderFee('ing_inactive', 'buy', 2000), 5);
+    });
+
+    it('la comisión calculada cabe en quoteBuy', () => {
+      const s = derive([deposit(1000)]);
+      const fee = calculateOrderFee('myinvestor', 'buy', 500);
+      const q = quoteBuy(s, { ticker: 'VWCE', price: 100, fee, shares: 5 });
+      assert.ok(q.ok);
+      assert.equal(q.quote.fee, 0.6);
+    });
+
+    it('rechaza bróker desconocido e importes no válidos', () => {
+      assert.throws(() => calculateOrderFee('nadie', 'buy', 100), /desconocido/);
+      assert.throws(() => calculateOrderFee('myinvestor', 'buy', 0));
+      assert.throws(() => calculateOrderFee('myinvestor', 'buy', NaN));
+    });
+  });
+
+  describe('Trimestres naturales', () => {
+    it('calcula inicio, fin y trimestre anterior', () => {
+      const q = calendarQuarterOf('2026-05-17T12:00:00.000Z');
+      assert.equal(q.quarter, 2);
+      assert.equal(q.start, '2026-04-01T00:00:00.000Z');
+      assert.equal(q.end, '2026-07-01T00:00:00.000Z');
+      assert.deepEqual(previousQuarter(calendarQuarter(2026, 1)), calendarQuarter(2025, 4));
+      assert.equal(calendarQuarterOf('2026-12-31T23:59:59.000Z').quarter, 4);
+    });
+
+    it('límites: el inicio cuenta y el fin pertenece al trimestre siguiente', () => {
+      const ops = [{ ...buy('VWCE', 1, 10), ...at('2026-04-01T00:00:00.000Z') }];
+      assert.equal(operatedInQuarter(ops, T1), false);
+      assert.equal(operatedInQuarter(ops, calendarQuarter(2026, 2)), true);
+      const lastDay = [{ ...buy('VWCE', 1, 10), ...at('2026-03-31T23:59:59.999Z') }];
+      assert.equal(operatedInQuarter(lastDay, T1), true);
+    });
+  });
+
+  describe('Custodia', () => {
+    const base = { quarter: T1, portfolioValue: 10000, etfCount: 3 };
+
+    it('ING Plan Activo: 0 € si operó en el trimestre, 4,84 € por ETF si no', () => {
+      const operated = [{ ...buy('VWCE', 1, 10), ...at('2026-02-10T10:00:00.000Z') }];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: operated }), 0);
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: [] }), 14.52);
+    });
+
+    it('ING: ingresos, dividendos u operaciones de otro trimestre no cuentan como actividad', () => {
+      const ops: LedgerOperation[] = [
+        { ...deposit(500), ...at('2026-02-01T00:00:00.000Z') },
+        { ...dividend('VWCE', 10), ...at('2026-02-02T00:00:00.000Z') },
+        { ...buy('VWCE', 1, 10), ...at('2025-12-31T23:59:59.000Z') },
+      ];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: ops }), 14.52);
+    });
+
+    it('ING: una venta también cuenta como actividad', () => {
+      const ops = [{ ...sell('VWCE', 1, 10), ...at('2026-03-31T10:00:00.000Z') }];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: ops }), 0);
+    });
+
+    it('ING Escenario Inactivo siempre paga aunque haya operado', () => {
+      const ops = [{ ...buy('VWCE', 1, 10), ...at('2026-02-10T10:00:00.000Z') }];
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_inactive', operations: ops }), 14.52);
+    });
+
+    it('ING sin ETF no paga custodia por ETF', () => {
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'ing_active', operations: [], etfCount: 0 }), 0);
+    });
+
+    it('MyInvestor y Trade Republic sin custodia; banca tradicional 0,20 % anual con mínimo de 5 €', () => {
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'myinvestor', operations: [] }), 0);
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'traderepublic', operations: [] }), 0);
+      assert.equal(calculateCustodyForQuarter({ ...base, brokerId: 'traditional_bank', operations: [] }), 5);
+      assert.equal(
+        calculateCustodyForQuarter({ ...base, brokerId: 'traditional_bank', operations: [], portfolioValue: 50000 }),
+        25,
+      );
+    });
+
+    it('limitCustodyToCash no deja el efectivo en negativo y aplaza el resto', () => {
+      assert.deepEqual(limitCustodyToCash(14.52, 100), { charge: 14.52, deferred: 0 });
+      assert.deepEqual(limitCustodyToCash(14.52, 10), { charge: 10, deferred: 4.52 });
+      assert.deepEqual(limitCustodyToCash(5, 0), { charge: 0, deferred: 5 });
+      assert.deepEqual(limitCustodyToCash(5, -3), { charge: 0, deferred: 5 });
+    });
+
+    it('la custodia cobrada es una operación válida del libro', () => {
+      const ops = [deposit(100)];
+      const s = derive(ops);
+      const { charge } = limitCustodyToCash(
+        calculateCustodyForQuarter({ ...base, brokerId: 'traditional_bank', operations: ops }),
+        s.cash,
+      );
+      const id = nextId();
+      const custody: LedgerOperation = {
+        id, portfolioId: 'p1', executedAt: T1.end, idempotencyKey: id, type: 'custody', amount: charge,
+      };
+      assert.ok(deriveLedgerState([...ops, custody]).ok);
     });
   });
 });
