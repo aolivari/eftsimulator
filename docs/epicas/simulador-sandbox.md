@@ -446,6 +446,14 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Cobertura**: las 7 clases de activo, sin apalancados ni inversos, con 7 ETFs de distribución (`VWRL`, `VUSA`, `IUSA`, `EQQQ`, `VHYL`, `IEAC`, `EUNH`).
 - **Verificación**: `node scripts/sandbox/verificar-catalogo.mjs` comprueba integridad y precio en vivo en EUR en Yahoo Finance.
 
+### SBX-06 · Dividendos (`src/engine/sandbox/dividends.ts`)
+- **Evento**: `DividendEvent { ticker, exDate, amountPerShare (bruto en EUR), payDate? }`. De dónde salen los eventos lo decide SBX-11.
+- **Quién cobra**: solo las participaciones con `executedAt` **estrictamente anterior** a `exDate` (compra el día ex = no cobra; venta antes de la ex = no cobra). `sharesHeldBefore(operations, ticker, exDate)`.
+- **Operación**: `resolveDividend` / `planDividends(operations, events, { portfolioId, isDistributing? })` devuelven `DividendOperation` con `amount` bruto = `roundEur(participaciones × amountPerShare)`, `withholding: 0.19` (`DIVIDEND_WITHHOLDING`) y `netAmount` neto; `executedAt = payDate ?? exDate`; `exDate` normalizada a ISO UTC. Las omitidas van en `skipped` con `reason` (`invalid_event`, `not_distributing`, `no_shares`, `zero_amount`, `already_registered`) y mensaje en español.
+- **Idempotencia**: clave determinista `dividend:<ticker>|<exDate ISO UTC>` (`dividendIdempotencyKey`). Un evento ya presente en el libro (mismo ticker y mismo instante ex) se omite, así que SBX-11 puede volver a pasar todos los eventos en cada apertura. La base de datos también rechaza el mismo ticker + `ex_date` con otra clave.
+- **Impuestos**: `summarizeDividendWithholding(operations)` devuelve bruto, retención y neto, total y por año natural UTC de `executedAt`; SBX-05 puede usarlo o leer `amount`/`netAmount`/`withholding` de cada operación.
+- **Aviso para SBX-11**: el libro exige tener participaciones del ticker al aplicar el dividendo. Si el usuario vendió todo entre la fecha ex y el pago, `appendOperation` lo rechazará (`insufficient_shares`): registrar los dividendos en orden cronológico o fechar la operación en `exDate` (omitir `payDate`) evita el caso.
+
 ### SBX-19 · Instantánea de series históricas (`api/_campaign/series.json`)
 - Ubicación: `api/_campaign/series.json` (solo servidor; la carpeta `_campaign` impide que Vercel lo exponga como función y no entra en el bundle de Vite).
 - Estructura principal:
@@ -480,6 +488,20 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Costes**: `summarizeCosts(ops, estimatedTaxes = 0)` → `{ fees (órdenes + sueltas), custody, estimatedTaxes, total, dividendWithholding }`. Los impuestos estimados los pasa el llamador (SBX-05); `dividendWithholding` es informativo y no entra en `total`.
 - **Todo junto**: `computePortfolioMetrics(ops, valuations, { estimatedTaxes? })` → `{ returns, maxDrawdown, costs, totalDeposited, gain }`.
 
+### SBX-05 · Impuestos estimados (`src/engine/sandbox/taxes.ts`, tipos en `src/types/sandbox.ts`)
+- **Entrada**: `estimateTaxes(operations, options?)` recibe el mismo `LedgerOperation[]` que `deriveLedgerState` (en orden de alta) y devuelve `{ ok: true, estimate: TaxEstimate }` o el mismo rechazo del motor si el libro es inválido. Es puro y se puede llamar en el servidor (SBX-10/11) o en el navegador.
+- **Salida** (`TaxEstimate`): `realized` (una `RealizedGain` por venta, con los lotes FIFO consumidos y su coste), `years` (un `TaxYearSummary` por año natural con ganancias, pérdidas, dividendos, custodia deducida, compensación, base, cuota, retenciones y `provision`), `totalTax`, `totalWithholdings` y `provision`.
+- **Provisión**: `estimate.provision` es lo que resta del valor neto; el efectivo no cambia. Valor neto = `netValueAfterTaxes(valuePositions(state, prices).totalValue, estimate)`. SBX-08 suma `estimate.provision` como "impuestos estimados totales"; SBX-13 la muestra junto al texto `TAX_ESTIMATE_NOTE` (indica que es una estimación simplificada).
+- **Reglas**: FIFO con la comisión de compra en el coste y la de venta restada del valor de transmisión. Año natural en hora de Madrid (`taxYear`). Las pérdidas compensan ganancias del mismo año y, si queda saldo negativo, dividendos hasta el 25 %; no se arrastran a años siguientes. Dividendos por su bruto; la custodia se deduce solo hasta los dividendos del año; la retención (`amount − netAmount`) se resta de la cuota y su exceso no suma al valor neto. `deposit` y `fee` suelta no tienen efecto fiscal.
+- **Tramos**: `SAVINGS_TAX_BRACKETS` (19/21/23/27/30 % con cortes en 6.000, 50.000, 200.000 y 300.000 €, vigente desde 2025, fuente AEAT citada en el archivo). Se aplica a todos los años, también a los niveles históricos de la campaña. `savingsTax(base)` calcula la cuota de una base.
+- **Fuera del cálculo** (estimación simplificada): regla de los dos meses, arrastre de pérdidas a 4 años, otras rentas del usuario e impuestos latentes de las posiciones sin vender.
+
+### SBX-04 · Comisiones del bróker (`src/engine/sandbox/fees.ts`)
+- **Orden manual**: `calculateOrderFee(brokerId, 'buy' | 'sell', amount, { isPromoEligible? })` devuelve la comisión al céntimo para pasarla a `quoteBuy`/`quoteSell`. ING: 3 € + 0,1 % (0 € solo en compras con `isPromoEligible`; la venta siempre paga); MyInvestor 0,12 %; Trade Republic 1 € por orden manual (no usa la regla de `brokers.ts`, que es la del plan de ahorro); banca tradicional 12 €. Bróker desconocido o importe ≤ 0 lanzan error.
+- **Custodia por trimestre natural (UTC)**: `calendarQuarterOf(iso)`, `calendarQuarter(año, n)`, `previousQuarter`. `calculateCustodyForQuarter({ brokerId, quarter, operations, portfolioValue, etfCount })`. ING Plan Activo no paga si hay al menos una `buy` o `sell` en el trimestre (ingresos, dividendos, comisiones y custodia no cuentan); si no, 4,84 € por ETF con participaciones a cierre. `ing_inactive` siempre paga. Banca tradicional: máx(5 €, 0,20 % / 4 del valor).
+- **Sin efectivo**: `limitCustodyToCash(amount, cash)` devuelve `{ charge, deferred }`; SBX-11 cobra `charge` como operación `custody` y arrastra `deferred` al siguiente trimestre (decisión de SBX-04: se aplaza, no se pierde ni se deja el libro inválido).
+- `brokers.ts` y `simulation.ts` no se tocan: `runSimulation` da los mismos resultados.
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
@@ -488,6 +510,24 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-08". SBX-13/16 deben aportar la serie de valoraciones; SBX-20 usa `maxDrawdown().depth`; SBX-05 aporta `estimatedTaxes`.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/engine/sandbox/metrics.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+### 2026-12-21 · SBX-06 · sonet · en revisión
+- Hecho: `src/engine/sandbox/dividends.ts` convierte eventos de dividendo en operaciones `dividend` (solo cobra quien tenía participaciones antes de la fecha ex, retención del 19 % guardada en la operación, idempotente por ticker + fecha ex) y resume la retención por año para impuestos. 8 tests nuevos en `scripts/sandbox/sandbox.test.ts` (74 en total).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-06".
+- Pendiente o bloqueo: ninguno. SBX-11 debe obtener los eventos de dividendo (fuente por decidir) y tener en cuenta el aviso sobre ventas entre la fecha ex y el pago.
+- Archivos tocados: `src/engine/sandbox/dividends.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+### 2026-12-21 · SBX-05 · opus · en revisión
+- Hecho: `src/engine/sandbox/taxes.ts` con `estimateTaxes` (lotes FIFO reutilizando `consumeFifo`, compensación de pérdidas en el año natural, dividendos con retención y custodia deducible), `savingsTax`, `taxYear`, `netValueAfterTaxes`, la constante única `SAVINGS_TAX_BRACKETS` verificada en el manual de Renta 2025 de la AEAT y el texto `TAX_ESTIMATE_NOTE`. Tipos `SavingsTaxBracket`, `RealizedLotPart`, `RealizedGain`, `TaxYearSummary` y `TaxEstimate` en `src/types/sandbox.ts`. 17 tests nuevos en `scripts/sandbox/sandbox.test.ts` (compras a distinto precio, venta parcial, pérdidas en el mismo año y en otro, compensación con dividendos, cambio de tramo, año en hora de Madrid, provisión sin tocar el efectivo); `npm run test:sandbox` pasa 83/83.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-05". SBX-06 debe registrar la retención en `withholding`/`netAmount` (ya lo exige el motor), porque la provisión la resta de la cuota. SBX-08 y SBX-13 toman los impuestos estimados de `estimate.provision` y restan del valor neto con `netValueAfterTaxes`, nunca del efectivo.
+- Pendiente o bloqueo: ninguno. Si se quiere mostrar el impuesto latente ("si vendieras hoy"), es una ampliación de este archivo.
+- Archivos tocados: `src/engine/sandbox/taxes.ts` (nuevo), `src/types/sandbox.ts`, `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+### 2026-12-21 · SBX-04 · sonet · en revisión
+- Hecho: `src/engine/sandbox/fees.ts` con comisión de orden manual por bróker, trimestres naturales, condición de actividad de ING y custodia aplazable si no hay efectivo; 15 tests nuevos en `scripts/sandbox/sandbox.test.ts` (81 en total, todos pasan).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-04". SBX-07 usa `calculateOrderFee` para las compras del plan automático (con Trade Republic cobraría 1 € por orden manual; si se quiere el plan de ahorro gratis, SBX-07 debe decidirlo explícitamente). SBX-11 usa `calculateCustodyForQuarter` y `limitCustodyToCash`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/engine/sandbox/fees.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-09 · opus · en revisión
 - Hecho: sección 5 de `supabase/schema.sql` con `sandbox_portfolios`, `sandbox_operations` (RLS de solo lectura del dueño, sin escritura de cliente, borrado en cascada) y las funciones `sandbox_create_portfolio` y `sandbox_append_operations` (bloqueo `FOR UPDATE`, idempotencia por clave y por evento de dividendo, sin saldo ni participaciones negativas), ejecutables solo por `service_role`. Probado en PGlite 0.6.3 (Postgres 19 en memoria) con stubs de `auth.users`, `auth.uid()` y los roles de Supabase: el esquema se ejecuta dos veces sin error y pasan 27 casos (doble clic, saldo justo, lote que falla a medias, cartera ajena o archivada, decimales de más, RLS, permisos y cascada).
