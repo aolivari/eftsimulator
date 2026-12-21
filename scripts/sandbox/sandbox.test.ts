@@ -1606,3 +1606,1074 @@ describe('SBX-07 · Aportaciones mensuales y plan automático de referencia', ()
     });
   });
 });
+
+// ─── SBX-10 · API del sandbox: crear cartera y operar ────────────────────────
+
+import { Readable } from 'node:stream';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import type {
+  AppendOperationsRpcInput,
+  CreatePortfolioRpcInput,
+  PortfolioRecord,
+  SandboxStore,
+} from '../../api/_sandbox/store.ts';
+import type {
+  SandboxOperationRow,
+  SandboxPortfolioRow,
+} from '../../api/_sandbox/mappers.ts';
+import type { YahooQuoteLike } from '../../api/_sandbox/quotes.ts';
+import type {
+  SandboxApiErrorBody,
+  SandboxCreateResponseBody,
+  SandboxOrderResponseBody,
+  SandboxQuoteResponseBody,
+  SandboxStateResponseBody,
+} from '../../api/_sandbox/service.ts';
+
+const ordersModule = await import('../../src/engine/sandbox/orders.ts');
+const { quoteBrokerBuy, quoteBrokerSell } = ordersModule;
+
+const quotesApiModule = await import('../../api/_sandbox/quotes.ts');
+const { createYahooQuoteProvider, parseYahooMarketTime, validateYahooEurQuote } = quotesApiModule;
+
+const mappersModule = await import('../../api/_sandbox/mappers.ts');
+const { mapOperationRow, mapPortfolioRow, sortOperationRows, toRpcOperationPayload } = mappersModule;
+
+const serviceModule = await import('../../api/_sandbox/service.ts');
+const { handleSandboxRequest } = serviceModule;
+
+const sandboxApiModule = await import('../../api/sandbox.ts');
+const { createSandboxHandler } = sandboxApiModule;
+
+const { getSandboxEtf } = catalogModule;
+
+/**
+ * Doble en memoria de `SandboxStore` que replica las tablas `sandbox_portfolios` y
+ * `sandbox_operations` (guardando importes como cadenas decimales como PostgREST) y las
+ * garantías de las funciones SQL `sandbox_create_portfolio` y `sandbox_append_operations`.
+ */
+function createInMemorySandboxStore(tokens: Readonly<Record<string, string>> = { 'tok-ana': 'user-ana', 'tok-luis': 'user-luis' }) {
+  let idSeq = 0;
+  const nextUuid = (prefix: string) => `${prefix}-${++idSeq}`;
+  const portfolioRows: SandboxPortfolioRow[] = [];
+  const operationRows: SandboxOperationRow[] = [];
+
+  const store: SandboxStore & {
+    portfolioRows: SandboxPortfolioRow[];
+    operationRows: SandboxOperationRow[];
+    archivePortfolio: (portfolioId: string) => void;
+  } = {
+    portfolioRows,
+    operationRows,
+    archivePortfolio(portfolioId: string) {
+      const row = portfolioRows.find((r) => r.id === portfolioId);
+      if (row) row.status = 'archived';
+    },
+
+    async verifyAccessToken(token: string) {
+      const userId = tokens[token];
+      return userId ? { userId } : null;
+    },
+
+    async findActivePortfolio(userId: string, mode) {
+      const found = [...portfolioRows]
+        .reverse()
+        .find((r) => r.user_id === userId && r.mode === mode && r.status === 'active');
+      return found ? mapPortfolioRow(found) : null;
+    },
+
+    async findPortfolioById(userId: string, portfolioId: string): Promise<PortfolioRecord | null> {
+      const found = portfolioRows.find((r) => r.user_id === userId && r.id === portfolioId);
+      return found ? mapPortfolioRow(found) : null;
+    },
+
+    async findPortfolioByCreationKey(userId: string, creationKey: string): Promise<PortfolioRecord | null> {
+      const found = portfolioRows.find((r) => r.user_id === userId && r.creation_key === creationKey);
+      return found ? mapPortfolioRow(found) : null;
+    },
+
+    async listOperations(userId: string, portfolioId: string) {
+      const rows = operationRows.filter((r) => r.user_id === userId && r.portfolio_id === portfolioId);
+      return sortOperationRows(rows).map(mapOperationRow);
+    },
+
+    async createPortfolio(input: CreatePortfolioRpcInput) {
+      const existing = portfolioRows.find(
+        (r) => r.user_id === input.userId && r.creation_key === input.creationKey,
+      );
+      if (existing) {
+        return { ok: true, portfolioId: existing.id, created: false };
+      }
+
+      if (
+        input.initialCapital < 0 ||
+        input.initialCapital !== roundEur(input.initialCapital) ||
+        input.monthlyContribution < 0 ||
+        input.monthlyContribution !== roundEur(input.monthlyContribution)
+      ) {
+        return {
+          ok: false,
+          code: 'invalid_portfolio',
+          reason: 'El capital y la aportación deben tener como máximo 2 decimales.',
+        };
+      }
+
+      const id = nextUuid('port');
+      portfolioRows.push({
+        id,
+        user_id: input.userId,
+        mode: input.mode,
+        broker_id: input.brokerId,
+        // Guardado como string decimal para verificar el mapeo PostgREST -> number
+        initial_capital: input.initialCapital.toFixed(2),
+        monthly_contribution: input.monthlyContribution.toFixed(2),
+        level: input.level ?? null,
+        simulated_month: input.simulatedMonth ?? null,
+        status: 'active',
+        creation_key: input.creationKey,
+        created_at: input.startedAt,
+      });
+
+      if (input.initialCapital > 0) {
+        operationRows.push({
+          id: nextUuid('op-db'),
+          portfolio_id: id,
+          user_id: input.userId,
+          type: 'deposit',
+          executed_at: input.startedAt,
+          idempotency_key: 'initial-deposit',
+          ticker: null,
+          shares: null,
+          price: null,
+          amount: input.initialCapital.toFixed(2),
+          fee: '0.00',
+          withholding: null,
+          net_amount: null,
+          ex_date: null,
+          created_at: input.startedAt,
+        });
+      }
+
+      return { ok: true, portfolioId: id, created: true };
+    },
+
+    async appendOperations(input: AppendOperationsRpcInput) {
+      const portfolio = portfolioRows.find((r) => r.id === input.portfolioId && r.user_id === input.userId);
+      if (!portfolio) {
+        return {
+          ok: false,
+          code: 'portfolio_not_found',
+          reason: 'La cartera no existe o no es tuya.',
+          idempotencyKey: null,
+        };
+      }
+      if (portfolio.status !== 'active') {
+        return {
+          ok: false,
+          code: 'portfolio_not_active',
+          reason: 'La cartera está cerrada y no admite operaciones.',
+          idempotencyKey: null,
+        };
+      }
+
+      const currentOps = await store.listOperations(input.userId, input.portfolioId);
+      let derived = deriveLedgerState(currentOps);
+      if (!derived.ok) {
+        return { ok: false, code: derived.code, reason: derived.reason, idempotencyKey: null };
+      }
+
+      const staged: SandboxOperationRow[] = [];
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+
+      for (const op of input.operations) {
+        const payload = toRpcOperationPayload(op);
+        const already = operationRows.some(
+          (r) => r.portfolio_id === input.portfolioId && r.idempotency_key === payload.idempotencyKey,
+        );
+        if (already) {
+          duplicates.push(payload.idempotencyKey);
+          continue;
+        }
+
+        // Comprobación estricta de decimales como en `sandbox_append_operations` (schema.sql)
+        if (payload.amount !== roundEur(payload.amount) || (payload.fee ?? 0) !== roundEur(payload.fee ?? 0)) {
+          return {
+            ok: false,
+            code: 'invalid_amount',
+            reason: 'El importe debe tener como máximo 2 decimales.',
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+        if (
+          (payload.type === 'buy' || payload.type === 'sell') &&
+          (payload.shares !== roundShares(payload.shares ?? 0) || payload.price !== roundShares(payload.price ?? 0))
+        ) {
+          return {
+            ok: false,
+            code: 'invalid_shares',
+            reason: 'Las participaciones y el precio deben tener como máximo 4 decimales.',
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+
+        const newId = nextUuid('op-db');
+        const row: SandboxOperationRow = {
+          id: newId,
+          portfolio_id: input.portfolioId,
+          user_id: input.userId,
+          type: payload.type,
+          executed_at: payload.executedAt,
+          idempotency_key: payload.idempotencyKey,
+          ticker: payload.ticker ?? null,
+          shares: payload.shares !== undefined ? payload.shares.toFixed(4) : null,
+          price: payload.price !== undefined ? payload.price.toFixed(4) : null,
+          amount: payload.amount.toFixed(2),
+          fee: (payload.fee ?? 0).toFixed(2),
+          withholding: payload.withholding !== undefined ? payload.withholding.toFixed(4) : null,
+          net_amount: payload.netAmount !== undefined ? payload.netAmount.toFixed(2) : null,
+          ex_date: payload.exDate ?? null,
+          created_at: payload.executedAt,
+        };
+
+        const mapped = mapOperationRow(row);
+        const applied = applyOperation(derived.state, mapped);
+        if (!applied.ok) {
+          return {
+            ok: false,
+            code: applied.code,
+            reason: applied.reason,
+            idempotencyKey: payload.idempotencyKey,
+          };
+        }
+        derived = { ok: true, state: applied.state };
+        staged.push(row);
+        inserted.push({ id: newId, idempotencyKey: payload.idempotencyKey });
+      }
+
+      operationRows.push(...staged);
+      return { ok: true, cash: derived.state.cash, inserted, duplicates };
+    },
+  };
+
+  return store;
+}
+
+describe('SBX-10 · API del sandbox: crear cartera y operar', () => {
+  const NOW = '2026-12-21T11:30:00.000Z';
+  const CLOSE_TIME = '2026-12-18T16:35:12.000Z';
+
+  function makeQuotes(table: Record<string, YahooQuoteLike | Error>) {
+    const requestedSymbols: string[] = [];
+    const provider = createYahooQuoteProvider(async (yahooSymbol) => {
+      requestedSymbols.push(yahooSymbol);
+      const entry = table[yahooSymbol];
+      if (entry instanceof Error) throw entry;
+      return entry ?? null;
+    });
+    return { provider, requestedSymbols };
+  }
+
+  describe('Validación pura de cotizaciones EUR y mapeadores DB', () => {
+    it('acepta cotización en EUR, redondea el precio a 4 decimales y extrae fecha y estado de mercado', () => {
+      const vwce = getSandboxEtf('VWCE')!;
+      const closed = validateYahooEurQuote(
+        vwce,
+        {
+          regularMarketPrice: 132.456789,
+          currency: 'EUR',
+          regularMarketTime: new Date(CLOSE_TIME),
+          marketState: 'CLOSED',
+          fullExchangeName: 'XETRA',
+        },
+        NOW,
+      );
+      assert.equal(closed.ok, true);
+      if (!closed.ok) return;
+      assert.equal(closed.quote.ticker, 'VWCE');
+      assert.equal(closed.quote.yahooSymbol, 'VWCE.DE');
+      assert.equal(closed.quote.price, 132.4568);
+      assert.equal(closed.quote.currency, 'EUR');
+      assert.equal(closed.quote.priceAsOf, CLOSE_TIME);
+      assert.equal(closed.quote.marketState, 'CLOSED');
+      assert.equal(closed.quote.isMarketOpen, false);
+      assert.equal(closed.quote.exchange, 'XETRA');
+
+      // Epoch Unix en segundos con sesión abierta
+      assert.equal(parseYahooMarketTime(1_766_311_200, NOW), '2025-12-21T10:00:00.000Z');
+    });
+
+    it('rechaza divisas distintas de EUR (USD, GBP, ausente) y precios inválidos o ausentes', () => {
+      const vwce = getSandboxEtf('VWCE')!;
+      for (const badCurrency of ['USD', 'GBP', 'GBp', '', undefined]) {
+        const res = validateYahooEurQuote(
+          vwce,
+          { regularMarketPrice: 120.5, currency: badCurrency, marketState: 'REGULAR' },
+          NOW,
+        );
+        assert.equal(res.ok, false);
+        if (!res.ok) {
+          assert.equal(res.code, 'invalid_currency');
+          assert.equal(res.status, 422);
+        }
+      }
+
+      for (const badPrice of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, undefined, null]) {
+        const res = validateYahooEurQuote(
+          vwce,
+          { regularMarketPrice: badPrice, currency: 'EUR', marketState: 'REGULAR' },
+          NOW,
+        );
+        assert.equal(res.ok, false);
+        if (!res.ok) {
+          assert.equal(res.code, 'price_unavailable');
+          assert.equal(res.status, 502);
+        }
+      }
+    });
+
+    it('mapea filas de Supabase con columnas numeric en string a tipos exactos del motor', () => {
+      const { portfolio, creationKey } = mapPortfolioRow({
+        id: 'p-1',
+        user_id: 'u-1',
+        mode: 'sandbox',
+        broker_id: 'traderepublic',
+        initial_capital: '10000.00',
+        monthly_contribution: '250.50',
+        level: null,
+        simulated_month: null,
+        status: 'active',
+        creation_key: 'ck-1',
+        created_at: NOW,
+      });
+      assert.equal(creationKey, 'ck-1');
+      assert.equal(typeof portfolio.initialCapital, 'number');
+      assert.equal(portfolio.initialCapital, 10000);
+      assert.equal(portfolio.monthlyContribution, 250.5);
+
+      const buyOp = mapOperationRow({
+        id: 'op-1',
+        portfolio_id: 'p-1',
+        user_id: 'u-1',
+        type: 'buy',
+        executed_at: NOW,
+        idempotency_key: 'k-1',
+        ticker: 'VWCE',
+        shares: '4.0421',
+        price: '123.4500',
+        amount: '499.00',
+        fee: '1.00',
+        withholding: null,
+        net_amount: null,
+        ex_date: null,
+      });
+      assert.equal(buyOp.type, 'buy');
+      if (buyOp.type === 'buy') {
+        assert.equal(typeof buyOp.shares, 'number');
+        assert.equal(buyOp.shares, 4.0421);
+        assert.equal(buyOp.price, 123.45);
+        assert.equal(buyOp.amount, 499);
+        assert.equal(buyOp.fee, 1);
+      }
+    });
+  });
+
+  describe('Autenticación, aislamiento de usuario y métodos HTTP', () => {
+    it('rechaza peticiones sin token Bearer o con token inválido con 401', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+
+      for (const header of [undefined, '', 'Basic abc', 'Bearer ', 'Bearer token-caducado']) {
+        const res = await handleSandboxRequest(
+          { method: 'GET', authorizationHeader: header, query: { action: 'state' } },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(res.status, 401);
+        assert.equal(res.body.ok, false);
+        assert.equal((res.body as SandboxApiErrorBody).code, 'unauthorized');
+      }
+    });
+
+    it('ignora cualquier userId enviado en la petición y aísla las carteras por el token Bearer', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({
+        'VWCE.DE': { regularMarketPrice: 100, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+      });
+
+      const created = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            userId: 'user-luis', // intento de suplantación: debe ignorarse
+            brokerId: 'traderepublic',
+            initialCapital: 5000,
+            monthlyContribution: 200,
+            creationKey: 'ck-ana',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(created.status, 201);
+      const createdBody = created.body as SandboxCreateResponseBody;
+      assert.equal(createdBody.portfolio.userId, 'user-ana');
+
+      // Luis consulta su estado y no ve la cartera de Ana
+      const luisState = await handleSandboxRequest(
+        {
+          method: 'GET',
+          authorizationHeader: 'Bearer tok-luis',
+          query: { action: 'state', userId: 'user-ana' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(luisState.status, 200);
+      assert.equal((luisState.body as SandboxStateResponseBody).portfolio, null);
+    });
+
+    it('rechaza GET en acciones de escritura (create, buy, sell) con 405 y falta de configuración con 500', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+
+      for (const action of ['create', 'buy', 'sell']) {
+        const res = await handleSandboxRequest(
+          { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action } },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(res.status, 405);
+      }
+
+      const misconfigured = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+        { store: null, quotes, now: () => NOW },
+      );
+      assert.equal(misconfigured.status, 500);
+      assert.equal((misconfigured.body as SandboxApiErrorBody).code, 'server_misconfigured');
+    });
+  });
+
+  describe('Alta de cartera (create) e idempotencia', () => {
+    it('crea cartera sandbox, redondea a 2 decimales, registra initial-deposit y es idempotente por creationKey', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+
+      const first = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'myinvestor',
+            initialCapital: 10000.556,
+            monthlyContribution: 300.124,
+            creationKey: 'alta-1',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(first.status, 201);
+      const firstBody = first.body as SandboxCreateResponseBody;
+      assert.equal(firstBody.ok, true);
+      assert.equal(firstBody.created, true);
+      assert.equal(firstBody.portfolio.mode, 'sandbox');
+      assert.equal(firstBody.portfolio.brokerId, 'myinvestor');
+      assert.equal(firstBody.portfolio.initialCapital, 10000.56);
+      assert.equal(firstBody.portfolio.monthlyContribution, 300.12);
+      assert.equal(firstBody.state.cash, 10000.56);
+      assert.equal(firstBody.operations.length, 1);
+      assert.equal(firstBody.operations[0].idempotencyKey, 'initial-deposit');
+
+      // Doble clic con la misma creationKey: devuelve 200 con created: false y la misma cartera
+      const retry = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'myinvestor',
+            initialCapital: 10000.556,
+            monthlyContribution: 300.124,
+            creationKey: 'alta-1',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(retry.status, 200);
+      const retryBody = retry.body as SandboxCreateResponseBody;
+      assert.equal(retryBody.created, false);
+      assert.equal(retryBody.portfolio.id, firstBody.portfolio.id);
+
+      // Intentar crear otra cartera activa con distinta creationKey se rechaza con 409
+      const duplicateActive = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'traderepublic',
+            initialCapital: 5000,
+            monthlyContribution: 0,
+            creationKey: 'alta-2',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(duplicateActive.status, 409);
+      assert.equal((duplicateActive.body as SandboxApiErrorBody).code, 'active_portfolio_exists');
+
+      // Una vez archivada la anterior (flujo que usará SBX-17), sí permite crear una nueva activa
+      store.archivePortfolio(firstBody.portfolio.id);
+      const afterReset = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'create',
+            brokerId: 'traderepublic',
+            initialCapital: 5000,
+            monthlyContribution: 0,
+            creationKey: 'alta-2',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(afterReset.status, 201);
+    });
+
+    it('valida brokerId, capital inicial, aportación mensual y creationKey', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({});
+      const callCreate = (body: Record<string, unknown>) =>
+        handleSandboxRequest(
+          { method: 'POST', authorizationHeader: 'Bearer tok-ana', query: {}, body: { action: 'create', ...body } },
+          { store, quotes, now: () => NOW },
+        );
+
+      assert.equal((await callCreate({ brokerId: 'robinhood', initialCapital: 1000, creationKey: 'k1' })).status, 400);
+      assert.equal((await callCreate({ brokerId: 'traderepublic', initialCapital: 0, creationKey: 'k1' })).status, 400);
+      assert.equal((await callCreate({ brokerId: 'traderepublic', initialCapital: -50, creationKey: 'k1' })).status, 400);
+      assert.equal(
+        (await callCreate({ brokerId: 'traderepublic', initialCapital: 1000, monthlyContribution: -1, creationKey: 'k1' })).status,
+        400,
+      );
+      assert.equal((await callCreate({ brokerId: 'traderepublic', initialCapital: 1000, creationKey: '   ' })).status, 400);
+    });
+  });
+
+  describe('Precio fijado en el servidor, mercado cerrado y rechazos de cotización', () => {
+    it('ignora cualquier precio o comisión enviados por el cliente y usa el último cierre cuando el mercado está cerrado', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes, requestedSymbols } = makeQuotes({
+        'AGGH.MI': {
+          regularMarketPrice: 5.12,
+          currency: 'EUR',
+          regularMarketTime: new Date(CLOSE_TIME),
+          marketState: 'CLOSED',
+          fullExchangeName: 'Milan',
+        },
+      });
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'traderepublic', initialCapital: 1000, creationKey: 'ck-price' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      const buyRes = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'buy',
+            ticker: 'aggh',
+            shares: 100,
+            price: 0.01, // precio tramposo del cliente: debe ignorarse
+            fee: 0, // comisión tramposa del cliente: debe ignorarse
+            amount: 1, // importe tramposo del cliente: debe ignorarse
+            idempotencyKey: 'buy-aggh-1',
+          },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      assert.equal(buyRes.status, 200);
+      assert.deepEqual(requestedSymbols, ['AGGH.MI']);
+      const body = buyRes.body as SandboxOrderResponseBody;
+      assert.equal(body.operation.price, 5.12);
+      assert.equal(body.operation.amount, 512);
+      assert.equal(body.operation.fee, 1); // Trade Republic manual = 1 €
+      assert.equal(body.state.cash, 1000 - 512 - 1);
+      assert.equal(body.priceInfo.price, 5.12);
+      assert.equal(body.priceInfo.priceAsOf, CLOSE_TIME);
+      assert.equal(body.priceInfo.marketState, 'CLOSED');
+      assert.equal(body.priceInfo.isMarketOpen, false);
+    });
+
+    it('rechaza comprar o vender si Yahoo devuelve USD, si no hay precio o si el ticker no está en el catálogo', async () => {
+      const store = createInMemorySandboxStore();
+      const quoteTable: Record<string, YahooQuoteLike | Error> = {
+        'VWCE.DE': { regularMarketPrice: 125, currency: 'USD', regularMarketTime: NOW, marketState: 'REGULAR' },
+        'SXR8.DE': { regularMarketPrice: 0, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+        'XEON.DE': new Error('Timeout en Yahoo Finance'),
+      };
+      const { provider: quotes } = makeQuotes(quoteTable);
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'traderepublic', initialCapital: 5000, creationKey: 'ck-err' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      // 1. Ticker fuera del catálogo (p. ej. ETF apalancado TQQQ)
+      const outside = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'TQQQ', budget: 500, idempotencyKey: 'k-out' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(outside.status, 400);
+      assert.equal((outside.body as SandboxApiErrorBody).code, 'unknown_ticker');
+
+      // 2. Divisa USD rechazada
+      const usd = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'VWCE', budget: 500, idempotencyKey: 'k-usd' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(usd.status, 422);
+      assert.equal((usd.body as SandboxApiErrorBody).code, 'invalid_currency');
+
+      // 3. Precio 0 rechazado
+      const noPrice = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'SXR8', budget: 500, idempotencyKey: 'k-zero' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(noPrice.status, 502);
+      assert.equal((noPrice.body as SandboxApiErrorBody).code, 'price_unavailable');
+
+      // 4. Caída de Yahoo Finance rechazada
+      const networkErr = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'XEON', budget: 500, idempotencyKey: 'k-net' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(networkErr.status, 502);
+      assert.equal((networkErr.body as SandboxApiErrorBody).code, 'price_unavailable');
+
+      // El saldo sigue intacto tras todos los rechazos
+      const stateRes = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal((stateRes.body as SandboxCreateResponseBody).state.cash, 5000);
+    });
+  });
+
+  describe('Compras por budget y por shares con cada bróker (ING, MyInvestor, Trade Republic, Banca Tradicional)', () => {
+    const brokers = [
+      { id: 'traderepublic', expectedSharesFeeOn1000: 1 },
+      { id: 'myinvestor', expectedSharesFeeOn1000: 1.2 },
+      { id: 'ing_active', expectedSharesFeeOn1000: 4 },
+      { id: 'ing_inactive', expectedSharesFeeOn1000: 4 },
+      { id: 'traditional_bank', expectedSharesFeeOn1000: 12 },
+    ] as const;
+
+    for (const broker of brokers) {
+      it(`compra por shares y por budget respetando comisión y saldo máximo en ${broker.id}`, async () => {
+        const store = createInMemorySandboxStore();
+        const { provider: quotes } = makeQuotes({
+          'VWCE.DE': { regularMarketPrice: 100, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+          'SXR8.DE': { regularMarketPrice: 543.21, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+        });
+
+        await handleSandboxRequest(
+          {
+            method: 'POST',
+            authorizationHeader: 'Bearer tok-ana',
+            query: {},
+            body: { action: 'create', brokerId: broker.id, initialCapital: 3000, creationKey: `ck-${broker.id}` },
+          },
+          { store, quotes, now: () => NOW },
+        );
+
+        // 1. Compra exacta de 10 participaciones a 100 € = 1.000 € brutos
+        const byShares = await handleSandboxRequest(
+          {
+            method: 'POST',
+            authorizationHeader: 'Bearer tok-ana',
+            query: {},
+            body: { action: 'buy', ticker: 'VWCE', shares: 10, idempotencyKey: `shares-${broker.id}` },
+          },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(byShares.status, 200);
+        const sharesBody = byShares.body as SandboxOrderResponseBody;
+        assert.equal(sharesBody.operation.shares, 10);
+        assert.equal(sharesBody.operation.amount, 1000);
+        assert.equal(sharesBody.operation.fee, broker.expectedSharesFeeOn1000);
+
+        const cashRemaining = sharesBody.state.cash;
+        assert.equal(cashRemaining, roundEur(3000 - 1000 - broker.expectedSharesFeeOn1000));
+
+        // 2. Compra invirtiendo TODO el efectivo restante como `budget`: nunca debe pasarse ni un céntimo
+        const byBudget = await handleSandboxRequest(
+          {
+            method: 'POST',
+            authorizationHeader: 'Bearer tok-ana',
+            query: {},
+            body: { action: 'buy', ticker: 'SXR8', budget: cashRemaining, idempotencyKey: `budget-${broker.id}` },
+          },
+          { store, quotes, now: () => NOW },
+        );
+        assert.equal(byBudget.status, 200);
+        const budgetBody = byBudget.body as SandboxOrderResponseBody;
+        const spent = roundEur(budgetBody.operation.amount + budgetBody.operation.fee);
+        assert.ok(spent <= cashRemaining, `En ${broker.id} gastó ${spent} > presupuesto ${cashRemaining}`);
+        assert.ok(budgetBody.state.cash >= 0);
+
+        // Comprobar que una diezmilésima más habría superado el presupuesto
+        const nextShares = roundShares(budgetBody.operation.shares + 0.0001);
+        const nextGross = orderAmount(nextShares, 543.21);
+        const nextFee = calculateOrderFee(broker.id, 'buy', nextGross);
+        assert.ok(
+          roundEur(nextGross + nextFee) > cashRemaining,
+          `En ${broker.id} cabía 0,0001 participación más (${roundEur(nextGross + nextFee)} <= ${cashRemaining})`,
+        );
+      });
+    }
+
+    it('quoteBrokerBuy y quoteBrokerSell rechazan combinaciones inválidas y saldo insuficiente', () => {
+      const s = derive([deposit(100)]);
+      expectReject(quoteBrokerBuy(s, { brokerId: 'nadie', ticker: 'VWCE', price: 50, shares: 1 }), 'invalid_amount');
+      expectReject(
+        quoteBrokerBuy(s, { brokerId: 'traderepublic', ticker: 'VWCE', price: 50, shares: 1, budget: 50 }),
+        'invalid_shares',
+      );
+      expectReject(
+        quoteBrokerBuy(s, { brokerId: 'traditional_bank', ticker: 'VWCE', price: 50, budget: 12 }),
+        'invalid_amount',
+      );
+      expectReject(
+        quoteBrokerBuy(s, { brokerId: 'traderepublic', ticker: 'VWCE', price: 50, budget: 150 }),
+        'insufficient_cash',
+      );
+      expectReject(quoteBrokerSell(s, { brokerId: 'traderepublic', ticker: 'VWCE', price: 50 }), 'insufficient_shares');
+    });
+  });
+
+  describe('Ventas parciales y totales, estado con valoración/impuestos e idempotencia', () => {
+    it('ejecuta venta parcial y venta total, calcula provisión de impuestos sin restarla del efectivo e informa de precios faltantes en state', async () => {
+      const store = createInMemorySandboxStore();
+      const quoteTable: Record<string, YahooQuoteLike | Error> = {
+        'VWCE.DE': { regularMarketPrice: 100, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+        'VWRL.AS': { regularMarketPrice: 80, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+      };
+      const { provider: quotes } = makeQuotes(quoteTable);
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'traderepublic', initialCapital: 10000, creationKey: 'ck-sell' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      // Compra 20 VWCE a 100 € (comisión 1 €) y 10 VWRL a 80 € (comisión 1 €)
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'VWCE', shares: 20, idempotencyKey: 'b-vwce' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'buy', ticker: 'VWRL', shares: 10, idempotencyKey: 'b-vwrl' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      // Sube VWCE a 150 € -> venta parcial de 10 participaciones
+      quoteTable['VWCE.DE'] = {
+        regularMarketPrice: 150,
+        currency: 'EUR',
+        regularMarketTime: '2026-12-21T15:00:00.000Z',
+        marketState: 'REGULAR',
+      };
+
+      const partialSell = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: {
+            action: 'sell',
+            ticker: 'VWCE',
+            shares: 10,
+            price: 9999, // enviado por cliente: debe ignorarse
+            idempotencyKey: 's-vwce-half',
+          },
+        },
+        { store, quotes, now: () => '2026-12-21T15:00:05.000Z' },
+      );
+      assert.equal(partialSell.status, 200);
+      const partialBody = partialSell.body as SandboxOrderResponseBody;
+      assert.equal(partialBody.operation.type, 'sell');
+      assert.equal(partialBody.operation.shares, 10);
+      assert.equal(partialBody.operation.price, 150);
+      assert.equal(partialBody.operation.amount, 1500);
+      assert.equal(partialBody.operation.fee, 1);
+
+      // Quedan 10 VWCE y 10 VWRL; plusvalía realizada = (1500 - 1) - (1000 + 0,50) = 498,50 € -> 19 % = 94,72 €
+      assert.equal(partialBody.taxes.provision, 94.72);
+      const expectedCash = roundEur(10000 - 2001 - 801 + 1499);
+      assert.equal(partialBody.state.cash, expectedCash); // la provisión fiscal NO se descuenta del efectivo
+      assert.equal(partialBody.valuation.totalValue, roundEur(expectedCash + 10 * 150 + 10 * 80));
+      assert.equal(partialBody.valuation.netValue, roundEur(partialBody.valuation.totalValue - 94.72));
+
+      // Las posiciones incluyen assetClass y dividendPolicy enriquecidos desde el catálogo cerrado
+      const vwrlPos = partialBody.state.positions.find((p) => p.ticker === 'VWRL')!;
+      assert.equal(vwrlPos.assetClass, 'global_equity');
+      assert.equal(vwrlPos.dividendPolicy, 'dist');
+
+      // Doble clic en la venta con la misma idempotencyKey: no vuelve a vender las 10 restantes
+      const retrySell = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWCE', shares: 10, idempotencyKey: 's-vwce-half' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:00:06.000Z' },
+      );
+      assert.equal(retrySell.status, 200);
+      const retrySellBody = retrySell.body as SandboxOrderResponseBody;
+      assert.equal(retrySellBody.duplicate, true);
+      assert.equal(retrySellBody.state.positions.find((p) => p.ticker === 'VWCE')?.shares, 10);
+
+      // Reutilizar la misma idempotencyKey para otro ETF se rechaza con 409
+      const reusedWrongKey = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWRL', shares: 5, idempotencyKey: 's-vwce-half' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:00:07.000Z' },
+      );
+      assert.equal(reusedWrongKey.status, 409);
+
+      // Venta total omitiendo `shares` cierra las 10 VWCE restantes
+      const fullSellOmitted = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWCE', idempotencyKey: 's-vwce-rest' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:05:00.000Z' },
+      );
+      assert.equal(fullSellOmitted.status, 200);
+      assert.equal(
+        (fullSellOmitted.body as SandboxOrderResponseBody).state.positions.find((p) => p.ticker === 'VWCE'),
+        undefined,
+      );
+
+      // Si al pedir `state` falla temporalmente Yahoo en VWRL, se señala en missingPrices sin tumbar la lectura
+      quoteTable['VWRL.AS'] = new Error('Bolsa temporalmente sin respuesta');
+      const degradedState = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'get' } },
+        { store, quotes, now: () => '2026-12-21T15:10:00.000Z' },
+      );
+      assert.equal(degradedState.status, 200);
+      const degradedBody = degradedState.body as SandboxCreateResponseBody;
+      assert.deepEqual(degradedBody.valuation.missingPrices, ['VWRL']);
+      assert.equal(degradedBody.valuation.positionsValue, 801); // valorado a coste (800 + 1 € comisión)
+
+      // Restablecemos cotización y vendemos todo VWRL con `sellAll: true`
+      quoteTable['VWRL.AS'] = { regularMarketPrice: 82, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' };
+      const sellAllExplicit = await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'sell', ticker: 'VWRL', sellAll: true, idempotencyKey: 's-vwrl-all' },
+        },
+        { store, quotes, now: () => '2026-12-21T15:15:00.000Z' },
+      );
+      assert.equal(sellAllExplicit.status, 200);
+      assert.equal((sellAllExplicit.body as SandboxOrderResponseBody).state.positions.length, 0);
+    });
+
+    it('invoca el punto de enganche accrueOnOpen (preparado para SBX-11) al consultar state y soporta action=quote', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({
+        'VWCE.DE': { regularMarketPrice: 130.25, currency: 'EUR', regularMarketTime: CLOSE_TIME, marketState: 'CLOSED' },
+      });
+
+      await handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-ana',
+          query: {},
+          body: { action: 'create', brokerId: 'myinvestor', initialCapital: 1000, monthlyContribution: 250, creationKey: 'ck-hook' },
+        },
+        { store, quotes, now: () => NOW },
+      );
+
+      const stateWithHook = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'state' } },
+        {
+          store,
+          quotes,
+          now: () => '2027-01-21T10:00:00.000Z',
+          accrueOnOpen: async ({ userId, portfolio, store: s }) => {
+            const dueDeposit: DepositOperation = {
+              id: 'pending-dep',
+              portfolioId: portfolio.id,
+              executedAt: '2027-01-21T00:00:00.000Z',
+              idempotencyKey: 'contrib:2027-01',
+              type: 'deposit',
+              amount: portfolio.monthlyContribution,
+            };
+            await s.appendOperations({ userId, portfolioId: portfolio.id, operations: [dueDeposit] });
+            const updated = await s.listOperations(userId, portfolio.id);
+            return {
+              operations: updated,
+              accrual: { appliedCount: 1, warnings: [] },
+            };
+          },
+        },
+      );
+      assert.equal(stateWithHook.status, 200);
+      const hookedBody = stateWithHook.body as SandboxCreateResponseBody;
+      assert.equal(hookedBody.accrual.appliedCount, 1);
+      assert.equal(hookedBody.state.cash, 1250);
+
+      // Acción `quote` devuelve cotización validada en EUR del catálogo
+      const quoteRes = await handleSandboxRequest(
+        { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'quote', tickers: 'vwce' } },
+        { store, quotes, now: () => NOW },
+      );
+      assert.equal(quoteRes.status, 200);
+      const quoteBody = quoteRes.body as SandboxQuoteResponseBody;
+      assert.equal(quoteBody.quotes.VWCE.price, 130.25);
+      assert.equal(quoteBody.quotes.VWCE.priceAsOf, CLOSE_TIME);
+    });
+  });
+
+  describe('Adaptador HTTP de api/sandbox.ts (Vercel y Vite dev server)', () => {
+    function createMockRes() {
+      const headers: Record<string, string> = {};
+      let statusCode = 200;
+      let jsonBody: unknown = undefined;
+      let ended = false;
+      const res = {
+        setHeader(k: string, v: string) {
+          headers[k.toLowerCase()] = v;
+        },
+        status(code: number) {
+          statusCode = code;
+          return res;
+        },
+        json(payload: unknown) {
+          jsonBody = payload;
+          ended = true;
+          return res;
+        },
+        end() {
+          ended = true;
+          return res;
+        },
+      } as unknown as VercelResponse;
+      return { res, getStatus: () => statusCode, getJson: () => jsonBody, getHeaders: () => headers, isEnded: () => ended };
+    }
+
+    it('procesa peticiones POST con stream crudo (como vite.config.ts en npm run dev) y con req.body pre-parseado (Vercel)', async () => {
+      const store = createInMemorySandboxStore();
+      const { provider: quotes } = makeQuotes({
+        'VWCE.DE': { regularMarketPrice: 120, currency: 'EUR', regularMarketTime: NOW, marketState: 'REGULAR' },
+      });
+      const handler = createSandboxHandler(() => ({ store, quotes, now: () => NOW }));
+
+      // 1. Stream crudo sin `req.body` (emulación exacta de `vite.config.ts`)
+      const rawPayload = JSON.stringify({
+        action: 'create',
+        brokerId: 'traderepublic',
+        initialCapital: 2000,
+        monthlyContribution: 100,
+        creationKey: 'ck-stream',
+      });
+      const streamReq = Object.assign(Readable.from([Buffer.from(rawPayload, 'utf8')]), {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-ana', 'content-type': 'application/json' },
+        query: {},
+      }) as unknown as VercelRequest;
+      const mock1 = createMockRes();
+      await handler(streamReq, mock1.res);
+      assert.equal(mock1.getStatus(), 201);
+      assert.equal((mock1.getJson() as SandboxCreateResponseBody).state.cash, 2000);
+
+      // 2. `req.body` ya parseado como objeto (emulación de `@vercel/node` en producción)
+      const vercelReq = {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-ana' },
+        query: { action: 'buy' },
+        body: { ticker: 'VWCE', shares: 5, idempotencyKey: 'buy-vercel-1' },
+      } as unknown as VercelRequest;
+      const mock2 = createMockRes();
+      await handler(vercelReq, mock2.res);
+      assert.equal(mock2.getStatus(), 200);
+      assert.equal((mock2.getJson() as SandboxOrderResponseBody).state.cash, 2000 - 600 - 1);
+
+      // 3. JSON mal formado devuelve 400 `invalid_json`
+      const badJsonReq = Object.assign(Readable.from([Buffer.from('{no-es-json', 'utf8')]), {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-ana', 'content-type': 'application/json' },
+        query: {},
+      }) as unknown as VercelRequest;
+      const mock3 = createMockRes();
+      await handler(badJsonReq, mock3.res);
+      assert.equal(mock3.getStatus(), 400);
+      assert.equal((mock3.getJson() as SandboxApiErrorBody).code, 'invalid_json');
+    });
+  });
+});

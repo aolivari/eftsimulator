@@ -1,0 +1,881 @@
+// Servicio de dominio del servidor para `/api/sandbox` (SBX-10).
+//
+// Desacoplado de Vercel (`VercelRequest`/`VercelResponse`) mediante inyección de dependencias
+// (`SandboxStore`, `SandboxQuoteProvider`, `now`, `accrueOnOpen`) para poder probar todas las
+// rutas, validaciones, carreras e invariantes financieras en `scripts/sandbox/sandbox.test.ts`.
+import { BROKER_CONFIGS } from '../../src/data/brokers.js';
+import { getSandboxEtf, isSandboxTicker } from '../../src/data/sandboxCatalog.js';
+import {
+  appendOperation,
+  deriveLedgerState,
+  roundEur,
+  valuePositions,
+} from '../../src/engine/sandbox/ledger.js';
+import { quoteBrokerBuy, quoteBrokerSell } from '../../src/engine/sandbox/orders.js';
+import {
+  TAX_ESTIMATE_NOTE,
+  estimateTaxes,
+  netValueAfterTaxes,
+} from '../../src/engine/sandbox/taxes.js';
+import type {
+  BuyOperation,
+  EUR,
+  IsoDateTime,
+  LedgerOperation,
+  LedgerState,
+  Position,
+  SandboxPortfolio,
+  SellOperation,
+  Shares,
+  TaxEstimate,
+} from '../../src/types/sandbox.js';
+import type { SandboxMarketQuote, SandboxQuoteProvider } from './quotes.js';
+import type { SandboxStore } from './store.js';
+
+/** Límite superior razonable por cartera/ingreso para encajar con holgura en `numeric(14, 2)`. */
+const MAX_SANDBOX_EUR: EUR = 100_000_000;
+const MAX_CREATION_KEY_LENGTH = 120;
+const MAX_IDEMPOTENCY_KEY_LENGTH = 200;
+
+export type SandboxAction = 'create' | 'state' | 'get' | 'buy' | 'sell' | 'quote';
+
+export type SandboxErrorCode =
+  | 'method_not_allowed'
+  | 'server_misconfigured'
+  | 'unauthorized'
+  | 'invalid_json'
+  | 'invalid_action'
+  | 'invalid_broker'
+  | 'invalid_creation_key'
+  | 'invalid_idempotency_key'
+  | 'invalid_order'
+  | 'invalid_amount'
+  | 'invalid_shares'
+  | 'invalid_portfolio'
+  | 'invalid_operation'
+  | 'insufficient_cash'
+  | 'insufficient_shares'
+  | 'unknown_ticker'
+  | 'invalid_currency'
+  | 'price_unavailable'
+  | 'portfolio_not_found'
+  | 'portfolio_not_active'
+  | 'active_portfolio_exists'
+  | 'duplicate'
+  | 'corrupted_ledger'
+  | 'internal_error';
+
+export interface SandboxApiErrorBody {
+  ok: false;
+  code: SandboxErrorCode;
+  /** Mensaje legible en español para la interfaz (idéntico a `reason`). */
+  error: string;
+  /** Alias compatible con `ApplyOperationResult` del motor del libro. */
+  reason: string;
+}
+
+export interface AccrualSummary {
+  /** Operaciones vencidas añadidas al abrir la cartera (0 en SBX-10; SBX-11 conectará aquí el devengo). */
+  appliedCount: number;
+  /** Avisos informativos del devengo (p. ej. splits o custodia aplazada en SBX-11). */
+  warnings: string[];
+}
+
+export interface AccrualContext {
+  userId: string;
+  portfolio: SandboxPortfolio;
+  operations: LedgerOperation[];
+  now: IsoDateTime;
+  store: SandboxStore;
+  quotes: SandboxQuoteProvider;
+}
+
+export type AccrueOnOpenHook = (
+  ctx: AccrualContext,
+) => Promise<{ operations: LedgerOperation[]; accrual: AccrualSummary }>;
+
+export interface PortfolioValuationSnapshot {
+  /** Valor de mercado de las posiciones abiertas (las de `missingPrices` van valoradas a coste). */
+  positionsValue: EUR;
+  /** Valor bruto total (`cash + positionsValue`). */
+  totalValue: EUR;
+  /** Valor neto estimado tras descontar la provisión fiscal (`totalValue - taxes.provision`). */
+  netValue: EUR;
+  /** Tickers en cartera cuyo precio en vivo no pudo obtenerse y se valoraron a coste. */
+  missingPrices: string[];
+  /** Cotizaciones en EUR consultadas por posición abierta, con su `priceAsOf` y estado de mercado. */
+  quotes: Record<string, SandboxMarketQuote>;
+  /** Motivo de fallo por ticker cuando alguno entra en `missingPrices`. */
+  quoteErrors: Record<string, string>;
+  /** Instante del servidor en el que se calculó el snapshot. */
+  asOf: IsoDateTime;
+}
+
+export interface ActivePortfolioSnapshot {
+  portfolio: SandboxPortfolio;
+  operations: LedgerOperation[];
+  state: LedgerState;
+  valuation: PortfolioValuationSnapshot;
+  taxes: TaxEstimate;
+  taxNote: string;
+  accrual: AccrualSummary;
+}
+
+export interface EmptyPortfolioSnapshot {
+  portfolio: null;
+  operations: [];
+  state: null;
+  valuation: null;
+  taxes: null;
+  taxNote: string;
+  accrual: null;
+}
+
+export type SandboxStateResponseBody =
+  | ({ ok: true } & ActivePortfolioSnapshot)
+  | ({ ok: true } & EmptyPortfolioSnapshot);
+
+export interface SandboxCreateResponseBody extends ActivePortfolioSnapshot {
+  ok: true;
+  /** `true` si se creó ahora; `false` si se devolvió una cartera previa con la misma `creationKey`. */
+  created: boolean;
+}
+
+export interface SandboxOrderResponseBody extends ActivePortfolioSnapshot {
+  ok: true;
+  /** `true` si la `idempotencyKey` ya estaba registrada para la misma orden y no se duplicó. */
+  duplicate: boolean;
+  operation: BuyOperation | SellOperation;
+  priceInfo: SandboxMarketQuote;
+}
+
+export interface SandboxQuoteResponseBody {
+  ok: true;
+  quotes: Record<string, SandboxMarketQuote>;
+}
+
+export type SandboxApiResponseBody =
+  | SandboxApiErrorBody
+  | SandboxStateResponseBody
+  | SandboxCreateResponseBody
+  | SandboxOrderResponseBody
+  | SandboxQuoteResponseBody;
+
+export interface SandboxHttpResult {
+  status: number;
+  headers?: Record<string, string>;
+  body: SandboxApiResponseBody;
+}
+
+export interface SandboxRequestEnvelope {
+  method: string;
+  authorizationHeader?: string;
+  query: Record<string, string | string[] | undefined>;
+  body?: unknown;
+}
+
+export interface SandboxServiceDeps {
+  store: SandboxStore | null;
+  quotes: SandboxQuoteProvider;
+  now?: () => IsoDateTime;
+  /** Punto de extensión preparado para SBX-11 (devengo de aportaciones, custodia y dividendos al abrir). */
+  accrueOnOpen?: AccrueOnOpenHook;
+}
+
+function fail(
+  status: number,
+  code: SandboxErrorCode,
+  reason: string,
+  headers?: Record<string, string>,
+): SandboxHttpResult {
+  return {
+    status,
+    ...(headers ? { headers } : {}),
+    body: { ok: false, code, error: reason, reason },
+  };
+}
+
+function extractBearerToken(authHeader?: string): string | null {
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const token = match[1].trim();
+  return token.length > 0 ? token : null;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function firstQueryString(val: string | string[] | undefined): string | undefined {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0];
+  return undefined;
+}
+
+const VALID_ACTIONS = new Set<SandboxAction>(['create', 'state', 'get', 'buy', 'sell', 'quote']);
+
+function resolveAction(
+  query: Record<string, string | string[] | undefined>,
+  payload: Record<string, unknown>,
+): { ok: true; action: SandboxAction } | SandboxHttpResult {
+  const queryActionRaw = firstQueryString(query.action)?.trim().toLowerCase();
+  const bodyActionRaw = typeof payload.action === 'string' ? payload.action.trim().toLowerCase() : undefined;
+
+  if (queryActionRaw && bodyActionRaw && queryActionRaw !== bodyActionRaw) {
+    return fail(400, 'invalid_action', 'El parámetro action de la URL no coincide con el del cuerpo de la petición.');
+  }
+
+  const raw = bodyActionRaw || queryActionRaw;
+  if (!raw) {
+    return fail(400, 'invalid_action', 'Falta el parámetro action (create, state, buy, sell o quote).');
+  }
+  if (!VALID_ACTIONS.has(raw as SandboxAction)) {
+    return fail(400, 'invalid_action', `Acción desconocida: ${raw}.`);
+  }
+  return { ok: true, action: raw as SandboxAction };
+}
+
+export interface ValidatedCreateInput {
+  brokerId: string;
+  initialCapital: EUR;
+  monthlyContribution: EUR;
+  creationKey: string;
+}
+
+export function validateCreateInput(payload: Record<string, unknown>):
+  | { ok: true; value: ValidatedCreateInput }
+  | SandboxHttpResult {
+  const brokerId = typeof payload.brokerId === 'string' ? payload.brokerId.trim() : '';
+  if (!brokerId || !BROKER_CONFIGS.some((b) => b.id === brokerId)) {
+    return fail(400, 'invalid_broker', 'Selecciona un bróker válido.');
+  }
+
+  if (typeof payload.initialCapital !== 'number' || !Number.isFinite(payload.initialCapital)) {
+    return fail(400, 'invalid_amount', 'El capital inicial debe ser un número válido.');
+  }
+  if (payload.initialCapital <= 0 || payload.initialCapital > MAX_SANDBOX_EUR) {
+    return fail(400, 'invalid_amount', 'El capital inicial debe ser mayor que cero y no superar 100.000.000 €.');
+  }
+  const initialCapital = roundEur(payload.initialCapital);
+  if (initialCapital <= 0) {
+    return fail(400, 'invalid_amount', 'El capital inicial debe ser de al menos 0,01 €.');
+  }
+
+  const rawMonthly = payload.monthlyContribution ?? 0;
+  if (typeof rawMonthly !== 'number' || !Number.isFinite(rawMonthly)) {
+    return fail(400, 'invalid_amount', 'La aportación mensual debe ser un número válido.');
+  }
+  if (rawMonthly < 0 || rawMonthly > MAX_SANDBOX_EUR) {
+    return fail(400, 'invalid_amount', 'La aportación mensual debe ser cero o positiva y no superar 100.000.000 €.');
+  }
+  const monthlyContribution = roundEur(rawMonthly);
+
+  const creationKey = typeof payload.creationKey === 'string' ? payload.creationKey.trim() : '';
+  if (!creationKey || creationKey.length > MAX_CREATION_KEY_LENGTH) {
+    return fail(
+      400,
+      'invalid_creation_key',
+      `Falta la clave de creación (creationKey, entre 1 y ${MAX_CREATION_KEY_LENGTH} caracteres).`,
+    );
+  }
+
+  return {
+    ok: true,
+    value: { brokerId, initialCapital, monthlyContribution, creationKey },
+  };
+}
+
+export interface ValidatedBuyInput {
+  ticker: string;
+  shares?: Shares;
+  budget?: EUR;
+  idempotencyKey: string;
+}
+
+export function validateBuyInput(payload: Record<string, unknown>):
+  | { ok: true; value: ValidatedBuyInput }
+  | SandboxHttpResult {
+  const rawTicker = typeof payload.ticker === 'string' ? payload.ticker.trim().toUpperCase() : '';
+  if (!rawTicker) {
+    return fail(400, 'unknown_ticker', 'Falta el ticker del ETF a comprar.');
+  }
+  const etf = getSandboxEtf(rawTicker);
+  if (!etf) {
+    return fail(400, 'unknown_ticker', `El ETF ${rawTicker} no pertenece al catálogo del simulador.`);
+  }
+
+  const idempotencyKey = typeof payload.idempotencyKey === 'string' ? payload.idempotencyKey.trim() : '';
+  if (!idempotencyKey || idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    return fail(
+      400,
+      'invalid_idempotency_key',
+      `Falta la clave de idempotencia (idempotencyKey, entre 1 y ${MAX_IDEMPOTENCY_KEY_LENGTH} caracteres).`,
+    );
+  }
+
+  const hasShares = payload.shares !== undefined && payload.shares !== null;
+  const hasBudget = payload.budget !== undefined && payload.budget !== null;
+  if (hasShares === hasBudget) {
+    return fail(
+      400,
+      'invalid_order',
+      'Indica el número de participaciones (shares) o el importe total a invertir (budget), pero no ambos.',
+    );
+  }
+
+  if (hasShares) {
+    if (typeof payload.shares !== 'number' || !Number.isFinite(payload.shares)) {
+      return fail(400, 'invalid_shares', 'El número de participaciones no es válido.');
+    }
+    return {
+      ok: true,
+      value: { ticker: etf.ticker, shares: payload.shares, idempotencyKey },
+    };
+  }
+
+  if (typeof payload.budget !== 'number' || !Number.isFinite(payload.budget)) {
+    return fail(400, 'invalid_amount', 'El importe a invertir no es un número válido.');
+  }
+  return {
+    ok: true,
+    value: { ticker: etf.ticker, budget: payload.budget, idempotencyKey },
+  };
+}
+
+export interface ValidatedSellInput {
+  ticker: string;
+  /** `undefined` significa vender toda la posición. */
+  shares?: Shares;
+  idempotencyKey: string;
+}
+
+export function validateSellInput(payload: Record<string, unknown>):
+  | { ok: true; value: ValidatedSellInput }
+  | SandboxHttpResult {
+  const rawTicker = typeof payload.ticker === 'string' ? payload.ticker.trim().toUpperCase() : '';
+  if (!rawTicker) {
+    return fail(400, 'unknown_ticker', 'Falta el ticker del ETF a vender.');
+  }
+  const etf = getSandboxEtf(rawTicker);
+  if (!etf) {
+    return fail(400, 'unknown_ticker', `El ETF ${rawTicker} no pertenece al catálogo del simulador.`);
+  }
+
+  const idempotencyKey = typeof payload.idempotencyKey === 'string' ? payload.idempotencyKey.trim() : '';
+  if (!idempotencyKey || idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    return fail(
+      400,
+      'invalid_idempotency_key',
+      `Falta la clave de idempotencia (idempotencyKey, entre 1 y ${MAX_IDEMPOTENCY_KEY_LENGTH} caracteres).`,
+    );
+  }
+
+  const hasShares = payload.shares !== undefined && payload.shares !== null;
+  const sellAll = payload.sellAll === true;
+  if (sellAll && hasShares) {
+    return fail(
+      400,
+      'invalid_order',
+      'Indica las participaciones a vender o vender toda la posición (sellAll), pero no ambos.',
+    );
+  }
+
+  if (hasShares) {
+    if (typeof payload.shares !== 'number' || !Number.isFinite(payload.shares)) {
+      return fail(400, 'invalid_shares', 'El número de participaciones a vender no es válido.');
+    }
+    return {
+      ok: true,
+      value: { ticker: etf.ticker, shares: payload.shares, idempotencyKey },
+    };
+  }
+
+  return {
+    ok: true,
+    value: { ticker: etf.ticker, idempotencyKey },
+  };
+}
+
+/** Rellena `assetClass` y `dividendPolicy` en cada posición derivada a partir de `SANDBOX_CATALOG`. */
+function enrichStateWithCatalog(state: LedgerState): LedgerState {
+  const positions: Position[] = state.positions.map((pos) => {
+    const etf = getSandboxEtf(pos.ticker);
+    if (!etf) return pos;
+    return {
+      ...pos,
+      assetClass: etf.assetClass,
+      dividendPolicy: etf.dividendPolicy,
+    };
+  });
+  return { ...state, positions };
+}
+
+function statusForBusinessRejection(code: string): number {
+  switch (code) {
+    case 'invalid_amount':
+    case 'invalid_shares':
+    case 'unknown_ticker':
+      return 400;
+    case 'portfolio_not_found':
+      return 404;
+    case 'portfolio_not_active':
+    case 'duplicate':
+      return 409;
+    case 'insufficient_cash':
+    case 'insufficient_shares':
+    case 'invalid_portfolio':
+    case 'invalid_operation':
+    default:
+      return 422;
+  }
+}
+
+async function buildPortfolioSnapshot(params: {
+  portfolio: SandboxPortfolio;
+  operations: LedgerOperation[];
+  accrual: AccrualSummary;
+  quotesProvider: SandboxQuoteProvider;
+  nowIso: IsoDateTime;
+  knownQuotes?: ReadonlyMap<string, SandboxMarketQuote>;
+}): Promise<{ ok: true; snapshot: ActivePortfolioSnapshot } | SandboxHttpResult> {
+  const { portfolio, operations, accrual, quotesProvider, nowIso, knownQuotes } = params;
+
+  const derived = deriveLedgerState(operations, { isKnownTicker: isSandboxTicker });
+  if (!derived.ok) {
+    return fail(500, 'corrupted_ledger', `El libro de operaciones es inconsistente: ${derived.reason}`);
+  }
+  const state = enrichStateWithCatalog(derived.state);
+
+  const taxRes = estimateTaxes(operations, { isKnownTicker: isSandboxTicker });
+  if (!taxRes.ok) {
+    return fail(500, 'corrupted_ledger', `No se pudieron estimar los impuestos del libro: ${taxRes.reason}`);
+  }
+
+  const prices: Record<string, number | undefined> = {};
+  const quotes: Record<string, SandboxMarketQuote> = {};
+  const quoteErrors: Record<string, string> = {};
+
+  await Promise.all(
+    state.positions.map(async (pos) => {
+      const cached = knownQuotes?.get(pos.ticker);
+      if (cached) {
+        prices[pos.ticker] = cached.price;
+        quotes[pos.ticker] = cached;
+        return;
+      }
+      const q = await quotesProvider.getQuote(pos.ticker, nowIso);
+      if (q.ok) {
+        prices[pos.ticker] = q.quote.price;
+        quotes[pos.ticker] = q.quote;
+      } else {
+        quoteErrors[pos.ticker] = q.reason;
+      }
+    }),
+  );
+
+  const valued = valuePositions(state, prices);
+  const netValue = netValueAfterTaxes(valued.totalValue, taxRes.estimate);
+
+  return {
+    ok: true,
+    snapshot: {
+      portfolio,
+      operations,
+      state,
+      valuation: {
+        positionsValue: valued.positionsValue,
+        totalValue: valued.totalValue,
+        netValue,
+        missingPrices: valued.missingPrices,
+        quotes,
+        quoteErrors,
+        asOf: nowIso,
+      },
+      taxes: taxRes.estimate,
+      taxNote: TAX_ESTIMATE_NOTE,
+      accrual,
+    },
+  };
+}
+
+const defaultAccrueOnOpen: AccrueOnOpenHook = async ({ operations }) => ({
+  operations,
+  accrual: { appliedCount: 0, warnings: [] },
+});
+
+function buildExistingOrderQuoteInfo(op: BuyOperation | SellOperation): SandboxMarketQuote {
+  const etf = getSandboxEtf(op.ticker);
+  return {
+    ticker: op.ticker,
+    yahooSymbol: etf?.yahooSymbol ?? op.ticker,
+    price: op.price,
+    currency: 'EUR',
+    priceAsOf: op.executedAt,
+    marketState: 'HISTORICAL_FILL',
+    isMarketOpen: false,
+    exchange: null,
+  };
+}
+
+/**
+ * Ejecuta una petición sobre `/api/sandbox` con dependencias inyectadas.
+ * Ignora explícitamente cualquier `userId`, `price`, `amount` o `fee` que envíe el cliente.
+ */
+export async function handleSandboxRequest(
+  req: SandboxRequestEnvelope,
+  deps: SandboxServiceDeps,
+): Promise<SandboxHttpResult> {
+  const method = req.method.toUpperCase();
+  if (method !== 'GET' && method !== 'POST') {
+    return fail(405, 'method_not_allowed', 'Método HTTP no permitido.', { Allow: 'GET, POST, OPTIONS' });
+  }
+
+  if (!deps.store) {
+    return fail(500, 'server_misconfigured', 'Faltan variables de Supabase en el servidor.');
+  }
+
+  let payload: Record<string, unknown> = {};
+  if (req.body !== undefined && req.body !== null && req.body !== '') {
+    if (!isPlainObject(req.body)) {
+      return fail(400, 'invalid_json', 'El cuerpo de la petición debe ser un objeto JSON.');
+    }
+    payload = req.body;
+  }
+
+  const actionRes = resolveAction(req.query, payload);
+  if (!('action' in actionRes)) return actionRes;
+  const { action } = actionRes;
+
+  const isReadAction = action === 'state' || action === 'get' || action === 'quote';
+  if (method === 'GET' && !isReadAction) {
+    return fail(405, 'method_not_allowed', `La acción ${action} requiere el método POST.`, { Allow: 'POST' });
+  }
+
+  // Autenticación obligatoria por token Bearer (NUNCA se lee un userId enviado por el cliente).
+  const token = extractBearerToken(req.authorizationHeader);
+  if (!token) {
+    return fail(401, 'unauthorized', 'Sesión no válida. Inicia sesión para usar el simulador.');
+  }
+
+  const auth = await deps.store.verifyAccessToken(token);
+  if (!auth) {
+    return fail(401, 'unauthorized', 'Sesión no válida o caducada.');
+  }
+  const { userId } = auth;
+  const nowIso = deps.now ? deps.now() : new Date().toISOString();
+  const accrueOnOpen = deps.accrueOnOpen ?? defaultAccrueOnOpen;
+
+  try {
+    // ─── Acción: quote (preconsulta de precio validado en EUR para el catálogo) ───
+    if (action === 'quote') {
+      const rawTickers =
+        firstQueryString(req.query.tickers) ??
+        firstQueryString(req.query.ticker) ??
+        (typeof payload.tickers === 'string'
+          ? payload.tickers
+          : typeof payload.ticker === 'string'
+            ? payload.ticker
+            : Array.isArray(payload.tickers)
+              ? payload.tickers.filter((t): t is string => typeof t === 'string').join(',')
+              : '');
+
+      const list = Array.from(
+        new Set(
+          rawTickers
+            .split(',')
+            .map((t) => t.trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      );
+      if (list.length === 0 || list.length > 30) {
+        return fail(400, 'unknown_ticker', 'Indica entre 1 y 30 tickers del catálogo cerrado.');
+      }
+
+      const quotes: Record<string, SandboxMarketQuote> = {};
+      for (const ticker of list) {
+        if (!isSandboxTicker(ticker)) {
+          return fail(400, 'unknown_ticker', `El ETF ${ticker} no pertenece al catálogo del simulador.`);
+        }
+      }
+      const results = await Promise.all(list.map((t) => deps.quotes.getQuote(t, nowIso)));
+      for (const r of results) {
+        if (!r.ok) return fail(r.status, r.code, r.reason);
+        quotes[r.quote.ticker] = r.quote;
+      }
+      return { status: 200, body: { ok: true, quotes } };
+    }
+
+    // ─── Acción: create (alta idempotente de cartera sandbox) ────────────────────
+    if (action === 'create') {
+      const validated = validateCreateInput(payload);
+      if (!('value' in validated)) return validated;
+      const { brokerId, initialCapital, monthlyContribution, creationKey } = validated.value;
+
+      // 1. Idempotencia: si ya existe una cartera del usuario con la misma `creationKey` en modo sandbox, se devuelve.
+      const existingByKey = await deps.store.findPortfolioByCreationKey(userId, creationKey);
+      if (existingByKey) {
+        if (existingByKey.portfolio.mode !== 'sandbox') {
+          return fail(409, 'duplicate', 'Esa clave de creación ya pertenece a otra partida.');
+        }
+        const ops = await deps.store.listOperations(userId, existingByKey.portfolio.id);
+        const snap = await buildPortfolioSnapshot({
+          portfolio: existingByKey.portfolio,
+          operations: ops,
+          accrual: { appliedCount: 0, warnings: [] },
+          quotesProvider: deps.quotes,
+          nowIso,
+        });
+        if (!('snapshot' in snap)) return snap;
+        return { status: 200, body: { ok: true, created: false, ...snap.snapshot } };
+      }
+
+      // 2. Solo puede haber una cartera `sandbox` activa a la vez (SBX-17 archivará la anterior al reiniciar).
+      const activeExisting = await deps.store.findActivePortfolio(userId, 'sandbox');
+      if (activeExisting) {
+        return fail(
+          409,
+          'active_portfolio_exists',
+          'Ya tienes una cartera activa en el sandbox. Reiníciala antes de crear una nueva.',
+        );
+      }
+
+      // 3. Escritura atómica en Supabase (cartera + operación `initial-deposit`).
+      const createdRes = await deps.store.createPortfolio({
+        userId,
+        creationKey,
+        mode: 'sandbox',
+        brokerId,
+        initialCapital,
+        monthlyContribution,
+        level: null,
+        simulatedMonth: null,
+        startedAt: nowIso,
+      });
+
+      if (!createdRes.ok) {
+        return fail(
+          statusForBusinessRejection(createdRes.code),
+          (createdRes.code as SandboxErrorCode) || 'invalid_portfolio',
+          createdRes.reason,
+        );
+      }
+
+      const record = await deps.store.findPortfolioById(userId, createdRes.portfolioId);
+      if (!record) {
+        return fail(500, 'internal_error', 'No se pudo cargar la cartera recién creada.');
+      }
+      const ops = await deps.store.listOperations(userId, record.portfolio.id);
+      const snap = await buildPortfolioSnapshot({
+        portfolio: record.portfolio,
+        operations: ops,
+        accrual: { appliedCount: 0, warnings: [] },
+        quotesProvider: deps.quotes,
+        nowIso,
+      });
+      if (!('snapshot' in snap)) return snap;
+
+      return {
+        status: createdRes.created ? 201 : 200,
+        body: { ok: true, created: createdRes.created, ...snap.snapshot },
+      };
+    }
+
+    // ─── Acción: state / get (lectura de cartera activa, devengo SBX-11 y valoración) ───
+    if (action === 'state' || action === 'get') {
+      const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+      if (!active) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            portfolio: null,
+            operations: [],
+            state: null,
+            valuation: null,
+            taxes: null,
+            taxNote: TAX_ESTIMATE_NOTE,
+            accrual: null,
+          },
+        };
+      }
+
+      const initialOps = await deps.store.listOperations(userId, active.portfolio.id);
+      const accrued = await accrueOnOpen({
+        userId,
+        portfolio: active.portfolio,
+        operations: initialOps,
+        now: nowIso,
+        store: deps.store,
+        quotes: deps.quotes,
+      });
+
+      const snap = await buildPortfolioSnapshot({
+        portfolio: active.portfolio,
+        operations: accrued.operations,
+        accrual: accrued.accrual,
+        quotesProvider: deps.quotes,
+        nowIso,
+      });
+      if (!('snapshot' in snap)) return snap;
+
+      return { status: 200, body: { ok: true, ...snap.snapshot } };
+    }
+
+    // ─── Acciones de orden manual: buy y sell ────────────────────────────────────
+    const validatedOrder = action === 'buy' ? validateBuyInput(payload) : validateSellInput(payload);
+    if (!('value' in validatedOrder)) return validatedOrder;
+
+    const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+    if (!active) {
+      return fail(404, 'portfolio_not_found', 'Todavía no tienes una cartera activa en el sandbox.');
+    }
+    if (active.portfolio.status !== 'active') {
+      return fail(409, 'portfolio_not_active', 'La cartera está cerrada y no admite operaciones.');
+    }
+
+    const existingOps = await deps.store.listOperations(userId, active.portfolio.id);
+    const { ticker, idempotencyKey } = validatedOrder.value;
+
+    // 1. Si la clave de idempotencia ya figura en el libro, devolvemos la orden previa sin volver a operar.
+    const priorOp = existingOps.find((op) => op.idempotencyKey === idempotencyKey);
+    if (priorOp) {
+      if (priorOp.type !== action || priorOp.ticker !== ticker) {
+        return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en una operación diferente.');
+      }
+      const snap = await buildPortfolioSnapshot({
+        portfolio: active.portfolio,
+        operations: existingOps,
+        accrual: { appliedCount: 0, warnings: [] },
+        quotesProvider: deps.quotes,
+        nowIso,
+      });
+      if (!('snapshot' in snap)) return snap;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          duplicate: true,
+          operation: priorOp,
+          priceInfo: buildExistingOrderQuoteInfo(priorOp),
+          ...snap.snapshot,
+        },
+      };
+    }
+
+    // 2. Precio fijado EXCLUSIVAMENTE en el servidor desde Yahoo Finance en EUR (se ignora cualquier precio cliente).
+    const quoteRes = await deps.quotes.getQuote(ticker, nowIso);
+    if (!quoteRes.ok) {
+      return fail(quoteRes.status, quoteRes.code, quoteRes.reason);
+    }
+    const marketQuote = quoteRes.quote;
+
+    // 3. Derivar estado actual y calcular participaciones, importe y comisión del bróker.
+    const derived = deriveLedgerState(existingOps, { isKnownTicker: isSandboxTicker });
+    if (!derived.ok) {
+      return fail(500, 'corrupted_ledger', `El libro de operaciones es inconsistente: ${derived.reason}`);
+    }
+
+    const orderQuote =
+      action === 'buy'
+        ? quoteBrokerBuy(
+            derived.state,
+            {
+              brokerId: active.portfolio.brokerId,
+              ticker,
+              price: marketQuote.price,
+              shares: (validatedOrder.value as ValidatedBuyInput).shares,
+              budget: (validatedOrder.value as ValidatedBuyInput).budget,
+            },
+            { isKnownTicker: isSandboxTicker },
+          )
+        : quoteBrokerSell(derived.state, {
+            brokerId: active.portfolio.brokerId,
+            ticker,
+            price: marketQuote.price,
+            shares: (validatedOrder.value as ValidatedSellInput).shares,
+          });
+
+    if (!orderQuote.ok) {
+      return fail(statusForBusinessRejection(orderQuote.code), orderQuote.code, orderQuote.reason);
+    }
+
+    const candidateOp: BuyOperation | SellOperation = {
+      id: 'pending',
+      portfolioId: active.portfolio.id,
+      executedAt: nowIso,
+      idempotencyKey,
+      type: action,
+      ticker: orderQuote.quote.ticker,
+      shares: orderQuote.quote.shares,
+      price: orderQuote.quote.price,
+      amount: orderQuote.quote.amount,
+      fee: orderQuote.quote.fee,
+    };
+
+    // 4. Validación completa contra el motor del libro (`appendOperation`, contrato SBX-03).
+    const checkAppend = appendOperation(existingOps, candidateOp, { isKnownTicker: isSandboxTicker });
+    if (!checkAppend.ok) {
+      return fail(statusForBusinessRejection(checkAppend.code), checkAppend.code, checkAppend.reason);
+    }
+
+    // 5. Persistencia atómica con bloqueo `FOR UPDATE` en Supabase (`sandbox_append_operations`).
+    const appendRes = await deps.store.appendOperations({
+      userId,
+      portfolioId: active.portfolio.id,
+      operations: [candidateOp],
+    });
+
+    if (!appendRes.ok) {
+      return fail(
+        statusForBusinessRejection(appendRes.code),
+        (appendRes.code as SandboxErrorCode) || 'invalid_operation',
+        appendRes.reason,
+      );
+    }
+
+    const updatedOps = await deps.store.listOperations(userId, active.portfolio.id);
+    const persistedOp = updatedOps.find(
+      (op): op is BuyOperation | SellOperation =>
+        op.idempotencyKey === idempotencyKey && (op.type === 'buy' || op.type === 'sell'),
+    );
+
+    if (!persistedOp) {
+      return fail(500, 'internal_error', 'No se pudo recuperar la operación recién registrada.');
+    }
+
+    const isRaceDuplicate = appendRes.duplicates.includes(idempotencyKey) && appendRes.inserted.length === 0;
+    if (isRaceDuplicate && (persistedOp.type !== action || persistedOp.ticker !== ticker)) {
+      return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en una operación diferente.');
+    }
+
+    const knownQuotes = new Map<string, SandboxMarketQuote>([[marketQuote.ticker, marketQuote]]);
+    const snap = await buildPortfolioSnapshot({
+      portfolio: active.portfolio,
+      operations: updatedOps,
+      accrual: { appliedCount: 0, warnings: [] },
+      quotesProvider: deps.quotes,
+      nowIso,
+      knownQuotes,
+    });
+    if (!('snapshot' in snap)) return snap;
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        duplicate: isRaceDuplicate,
+        operation: persistedOp,
+        priceInfo: isRaceDuplicate ? buildExistingOrderQuoteInfo(persistedOp) : marketQuote,
+        ...snap.snapshot,
+      },
+    };
+  } catch (err) {
+    console.error('[API /api/sandbox] Error inesperado:', err);
+    return fail(
+      500,
+      'internal_error',
+      err instanceof Error ? err.message : 'Error interno en el servidor del simulador.',
+    );
+  }
+}

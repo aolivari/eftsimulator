@@ -502,6 +502,19 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Sin efectivo**: `limitCustodyToCash(amount, cash)` devuelve `{ charge, deferred }`; SBX-11 cobra `charge` como operación `custody` y arrastra `deferred` al siguiente trimestre (decisión de SBX-04: se aplaza, no se pierde ni se deja el libro inválido).
 - `brokers.ts` y `simulation.ts` no se tocan: `runSimulation` da los mismos resultados.
 
+### SBX-10 · API del sandbox (`api/sandbox.ts`, `api/_sandbox/*`, `src/engine/sandbox/orders.ts`)
+- **Único endpoint**: `GET | POST /api/sandbox` con parámetro `action` (query o cuerpo JSON). Los módulos internos `api/_sandbox/{service,quotes,store}.ts` no consumen funciones serverless en Vercel (carpeta `_sandbox`). Compatible tanto con Vercel (`req.body` pre-parseado) como con `npm run dev` en `vite.config.ts` (stream `IncomingMessage`).
+- **Autenticación**: cabecera obligatoria `Authorization: Bearer <token>` validada en servidor con `supabase.auth.getUser(token)`; cualquier `userId` del cliente se ignora. Persistencia vía `SUPABASE_SERVICE_ROLE_KEY` llamando a las RPC `sandbox_create_portfolio` y `sandbox_append_operations` (SBX-09).
+- **Precio en servidor**: consulta Yahoo Finance por `yahooSymbol` de `SANDBOX_CATALOG`, redondea a 4 decimales, exige `currency === 'EUR'` y `price > 0` finito, e ignora cualquier precio o comisión del cliente. Con mercado cerrado devuelve el último cierre junto con `priceAsOf`, `marketState` e `isMarketOpen`.
+- **Órdenes puras (`src/engine/sandbox/orders.ts`)**: `quoteBrokerBuy` (resuelve por búsqueda binaria el punto fijo exacto `orderAmount(shares, price) + calculateOrderFee(...) <= budget` o valida `shares` exactas) y `quoteBrokerSell` (parcial o posición completa si se omite `shares`). Reutilizable en la previsualización de SBX-14.
+- **Acciones HTTP**:
+  - `create` (`POST`): `{ action: 'create', brokerId, initialCapital, monthlyContribution?, creationKey }` → `201` (o `200` si `creationKey` ya existía con `created: false`). Si el usuario ya tiene otra cartera `sandbox` activa con distinta `creationKey`, rechaza con `409 active_portfolio_exists` (para empezar de nuevo, SBX-17 archivará la activa).
+  - `state` / `get` (`GET` o `POST`): devuelve `{ ok: true, portfolio, operations, state, valuation, taxes, taxNote, accrual }` (o campos en `null` si aún no tiene cartera activa). Ejecuta antes el hook `accrueOnOpen` preparado para que SBX-11 conecte el devengo.
+  - `buy` (`POST`): `{ action: 'buy', ticker, shares | budget, idempotencyKey }` → `{ ok: true, duplicate, operation, priceInfo, portfolio, operations, state, valuation, taxes, taxNote, accrual }`.
+  - `sell` (`POST`): `{ action: 'sell', ticker, shares?, sellAll?, idempotencyKey }` → mismo formato que `buy`.
+  - `quote` (`GET` o `POST`): `{ action: 'quote', tickers }` (coma-separados en query o array en JSON) → `{ ok: true, quotes }` para que SBX-14 previsualice precios en EUR antes de confirmar.
+- **Errores**: `{ ok: false, code, error, reason }` en español (`401 unauthorized`, `400 invalid_* / insufficient_* / unknown_ticker`, `409 active_portfolio_exists`, `422 invalid_currency`, `502 price_unavailable`).
+
 ### SBX-07 · Aportaciones mensuales y plan automático (`src/engine/sandbox/contributions.ts`, `src/engine/sandbox/benchmark.ts`)
 - **Aportaciones mensuales** (`contributions.ts`):
   - `planContributions({ portfolioId, startedAt, asOf, monthlyContribution, existingOperations? })` → `{ operations: DepositOperation[], skippedKeys: string[], dueCount: number }`. Si `monthlyContribution <= 0`, devuelve `{ operations: [], skippedKeys: [], dueCount: 0 }`.
@@ -513,14 +526,22 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **Comisiones y decisión sobre Trade Republic**: cada compra usa `quoteBenchmarkBuy` (punto fijo exacto sobre `quoteBuy` + `calculateBenchmarkOrderFee`), dejando los céntimos sobrantes —o el ingreso entero si no cubre la comisión o falta precio— en efectivo para sumarse a la siguiente compra. Por defecto aplica `calculateOrderFee(brokerId, 'buy', amount)` de SBX-04 en todos los brókers (**incluido `1 €` por orden en `traderepublic`**), porque el usuario en el simulador solo dispone de órdenes individuales y así quien invierta pasivamente cada ingreso en `VWCE` en las mismas fechas empata exactamente a `0,00 €` con el benchmark (invariante necesario para la 3.ª estrella de SBX-20). Si algún llamador quiere simular `0 €` de Sparplan programado, existe la opción explícita `feeOptions.tradeRepublicSavingsPlanFree = true`. Al cierre de cada trimestre natural vencido `<= asOf` aplica `calculateCustodyForQuarter` + `limitCustodyToCash`.
   - **Precios y series para SBX-11, SBX-16 y SBX-20**: `createPriceResolver(points, { fallbackToEarliest? })` resuelve el último cierre disponible `<= at`; `valueLedgerAt(operations, date, prices)` valora cualquier libro en un corte; `buildValuationSeries(operations, timeline)` y `valueBenchmarkSeries(benchmark, vwcePrices)` devuelven `{ points: LedgerValuationSnapshot[], hasMissingPrices }` donde cada punto extiende `ValuationPoint` (`{ date, value, cash, positionsValue, totalDeposited, missingPrices }`), listo para pintar las tres curvas de SBX-16 (cartera, plan automático y capital aportado) y para pasar `points` directamente a `computePortfolioMetrics` (SBX-08) en SBX-13 y SBX-20.
 
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-10 · neon · en revisión
+- Hecho: endpoint único `api/sandbox.ts` con servicio desacoplado en `api/_sandbox/{service,quotes,store}.ts` (acciones `create`, `state`/`get`, `buy`, `sell` y `quote`), constructor puro de órdenes con comisión por bróker `src/engine/sandbox/orders.ts` (`quoteBrokerBuy`, `quoteBrokerSell`) y batería de 19 tests en `scripts/sandbox/sandbox.test.ts` (141 en total, todos en verde).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-10". Una sola cartera `sandbox` activa por usuario (`409 active_portfolio_exists`); punto de extensión `accrueOnOpen` listo para SBX-11; `quote` y `quoteBrokerBuy`/`quoteBrokerSell` listos para SBX-14.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `api/sandbox.ts` (nuevo), `api/_sandbox/service.ts` (nuevo), `api/_sandbox/quotes.ts` (nuevo), `api/_sandbox/store.ts` (nuevo), `src/engine/sandbox/orders.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`.
 
 ### 2026-12-21 · SBX-07 · carbon · en revisión
 - Hecho: `src/engine/sandbox/contributions.ts` (calendario mensual determinista en UTC con ajuste de fin de mes/bisiestos, `executedAt` real de cada vencimiento e idempotencia `contribution:YYYY-MM`) y `src/engine/sandbox/benchmark.ts` (cartera sombra pura en `VWCE` con los mismos ingresos, fechas, comisiones y custodia del mismo `brokerId`, efectivo sobrante acumulado sin saldo negativo y funciones de valoración puntual y serie temporal). 13 tests nuevos en `scripts/sandbox/sandbox.test.ts` (135 en total, todos en verde).
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-07". SBX-11 usa `resolvePortfolioStartedAt` + `planContributions` en el devengo al abrir; SBX-16 usa `buildBenchmarkFromOperations`, `createPriceResolver`, `buildValuationSeries` y `valueBenchmarkSeries`; SBX-20 reutiliza `buildBenchmark`/`buildBenchmarkFromOperations` (con `validateCatalog: false` si usa ticker sintético de clase de activo o con `VWCE` directo) y `valueBenchmarkSeries` + `computePortfolioMetrics` para evaluar la 3.ª estrella.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/engine/sandbox/contributions.ts` (nuevo), `src/engine/sandbox/benchmark.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
 
 ### 2026-12-21 · SBX-08 · sonet · en revisión
 - Hecho: `src/engine/sandbox/metrics.ts` con rentabilidad ponderada por tiempo (la aportación no cuenta como ganancia), máxima caída sobre esa serie y costes acumulados (comisiones, custodia, impuestos estimados). 16 tests nuevos en `scripts/sandbox/sandbox.test.ts` (82 en total, todos verdes).
