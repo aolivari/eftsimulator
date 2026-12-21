@@ -12,8 +12,10 @@
 import YahooFinance from 'yahoo-finance2';
 import { getSandboxEtf } from '../../src/data/sandboxCatalog.js';
 import type { SandboxCatalogEtf } from '../../src/data/sandboxCatalog.js';
+import type { BenchmarkPricePoint } from '../../src/engine/sandbox/benchmark.js';
+import type { DividendEvent } from '../../src/engine/sandbox/dividends.js';
 import { roundShares } from '../../src/engine/sandbox/ledger.js';
-import type { EUR, IsoDateTime } from '../../src/types/sandbox.js';
+import type { CorporateSplitEvent, EUR, IsoDateTime } from '../../src/types/sandbox.js';
 
 export interface SandboxMarketQuote {
   ticker: string;
@@ -148,11 +150,15 @@ export function validateYahooEurQuote(
 
 let defaultYfClient: InstanceType<typeof YahooFinance> | null = null;
 
-function getDefaultYahooFetcher(): YahooQuoteFetcher {
+function getYfClient(): InstanceType<typeof YahooFinance> {
   if (!defaultYfClient) {
     defaultYfClient = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
   }
-  const client = defaultYfClient;
+  return defaultYfClient;
+}
+
+function getDefaultYahooFetcher(): YahooQuoteFetcher {
+  const client = getYfClient();
   return async (yahooSymbol: string) => {
     const quote = await client.quote(yahooSymbol, {}, { validateResult: false });
     return (quote ?? null) as YahooQuoteLike | null;
@@ -196,6 +202,281 @@ export function createYahooQuoteProvider(
           code: 'price_unavailable',
           status: 502,
           reason: `No se pudo consultar el precio de ${etf.ticker} (${etf.yahooSymbol}) en Yahoo Finance.`,
+        };
+      }
+    },
+  };
+}
+
+// ─── Eventos corporativos de Yahoo Finance: dividendos, splits y cierres (SBX-11) ───
+
+export interface YahooChartDividendLike {
+  date?: unknown;
+  amount?: unknown;
+}
+
+export interface YahooChartSplitLike {
+  date?: unknown;
+  numerator?: unknown;
+  denominator?: unknown;
+  splitRatio?: unknown;
+}
+
+export interface YahooChartQuoteLike {
+  date?: unknown;
+  close?: unknown;
+}
+
+export interface YahooChartLike {
+  meta?: {
+    currency?: unknown;
+    symbol?: unknown;
+  };
+  events?: {
+    dividends?: ReadonlyArray<YahooChartDividendLike> | Readonly<Record<string, YahooChartDividendLike>> | null;
+    splits?: ReadonlyArray<YahooChartSplitLike> | Readonly<Record<string, YahooChartSplitLike>> | null;
+  } | null;
+  quotes?: ReadonlyArray<YahooChartQuoteLike> | null;
+}
+
+export interface CorporateEventsWindow {
+  from: IsoDateTime;
+  to: IsoDateTime;
+}
+
+export interface ValidatedCorporateEvents {
+  ticker: string;
+  yahooSymbol: string;
+  currency: 'EUR';
+  dividends: DividendEvent[];
+  splits: CorporateSplitEvent[];
+  closes: BenchmarkPricePoint[];
+}
+
+export type CorporateEventsRejectionCode = 'unknown_ticker' | 'invalid_currency' | 'events_unavailable';
+
+export type CorporateEventsValidationResult =
+  | { ok: true; events: ValidatedCorporateEvents }
+  | { ok: false; code: CorporateEventsRejectionCode; reason: string };
+
+export type YahooChartFetcher = (
+  yahooSymbol: string,
+  window: CorporateEventsWindow,
+) => Promise<YahooChartLike | null | undefined>;
+
+export interface SandboxCorporateEventsProvider {
+  getCorporateEvents(
+    ticker: string,
+    window: CorporateEventsWindow,
+  ): Promise<CorporateEventsValidationResult>;
+}
+
+/** Convierte una fecha de evento de Yahoo (Date, epoch en s/ms o ISO) a ISO 8601 UTC, o `null` si no es válida. */
+export function parseYahooEventTime(rawTime: unknown): IsoDateTime | null {
+  if (rawTime instanceof Date && !Number.isNaN(rawTime.getTime())) {
+    return rawTime.toISOString();
+  }
+  if (typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0) {
+    const ms = rawTime < 1e11 ? rawTime * 1000 : rawTime;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  if (typeof rawTime === 'string' && rawTime.trim() !== '') {
+    const trimmed = rawTime.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isFinite(num) && num > 0) {
+        const ms = num < 1e11 ? num * 1000 : num;
+        const d = new Date(ms);
+        return Number.isNaN(d.getTime()) ? null : d.toISOString();
+      }
+    }
+    const d = new Date(trimmed);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  return null;
+}
+
+function normalizeEventList<T>(
+  raw: ReadonlyArray<T> | Readonly<Record<string, T>> | null | undefined,
+): T[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return [...raw];
+  if (typeof raw === 'object') return Object.values(raw);
+  return [];
+}
+
+/**
+ * Valida y normaliza la respuesta de `yahooFinance.chart(..., { events: 'div,splits' })` en EUR.
+ * Si Yahoo devuelve otra divisa (p. ej. USD o GBP) o no informa la divisa, rechaza el resultado
+ * con motivo explícito en español sin inventar ningún tipo de cambio.
+ */
+export function validateYahooCorporateEvents(
+  etf: SandboxCatalogEtf,
+  rawChart: YahooChartLike | null | undefined,
+): CorporateEventsValidationResult {
+  if (!rawChart || typeof rawChart !== 'object') {
+    return {
+      ok: false,
+      code: 'events_unavailable',
+      reason: `No se pudieron obtener los eventos corporativos de ${etf.ticker} (${etf.yahooSymbol}) en Yahoo Finance.`,
+    };
+  }
+
+  const rawCurrency =
+    typeof rawChart.meta?.currency === 'string' ? rawChart.meta.currency.trim().toUpperCase() : '';
+  if (rawCurrency !== 'EUR') {
+    return {
+      ok: false,
+      code: 'invalid_currency',
+      reason: rawCurrency
+        ? `Se omitieron los dividendos y eventos corporativos de ${etf.ticker} (${etf.yahooSymbol}) porque Yahoo Finance devolvió la divisa ${rawCurrency} en lugar de EUR.`
+        : `Se omitieron los dividendos y eventos corporativos de ${etf.ticker} (${etf.yahooSymbol}) porque Yahoo Finance no confirmó que estén en EUR.`,
+    };
+  }
+
+  const dividendsByExIso = new Map<string, DividendEvent>();
+  for (const item of normalizeEventList(rawChart.events?.dividends)) {
+    const exDate = parseYahooEventTime(item?.date);
+    const amount = item?.amount;
+    if (!exDate || typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+      continue;
+    }
+    dividendsByExIso.set(exDate, {
+      ticker: etf.ticker,
+      exDate,
+      amountPerShare: amount,
+    });
+  }
+  const dividends = [...dividendsByExIso.values()].sort(
+    (a, b) => Date.parse(a.exDate) - Date.parse(b.exDate),
+  );
+
+  const splitsByKey = new Map<string, CorporateSplitEvent>();
+  for (const item of normalizeEventList(rawChart.events?.splits)) {
+    const date = parseYahooEventTime(item?.date);
+    const numerator = item?.numerator;
+    const denominator = item?.denominator;
+    if (
+      !date ||
+      typeof numerator !== 'number' ||
+      typeof denominator !== 'number' ||
+      !Number.isFinite(numerator) ||
+      !Number.isFinite(denominator) ||
+      numerator <= 0 ||
+      denominator <= 0
+    ) {
+      continue;
+    }
+    const ratio = numerator / denominator;
+    if (Math.abs(ratio - 1) <= 1e-9) continue;
+
+    const splitRatio =
+      typeof item?.splitRatio === 'string' && item.splitRatio.trim() !== ''
+        ? item.splitRatio.trim()
+        : `${numerator}:${denominator}`;
+
+    splitsByKey.set(`${date}|${numerator}:${denominator}`, {
+      date,
+      numerator,
+      denominator,
+      ratio,
+      splitRatio,
+    });
+  }
+  const splits = [...splitsByKey.values()].sort(
+    (a, b) => Date.parse(a.date) - Date.parse(b.date),
+  );
+
+  const closes: BenchmarkPricePoint[] = [];
+  if (Array.isArray(rawChart.quotes)) {
+    for (const q of rawChart.quotes) {
+      const date = parseYahooEventTime(q?.date);
+      const rawClose = q?.close;
+      if (!date || typeof rawClose !== 'number' || !Number.isFinite(rawClose) || rawClose <= 0) {
+        continue;
+      }
+      const price = roundShares(rawClose);
+      if (price > 0) {
+        closes.push({ date, price });
+      }
+    }
+  }
+  closes.sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+
+  return {
+    ok: true,
+    events: {
+      ticker: etf.ticker,
+      yahooSymbol: etf.yahooSymbol,
+      currency: 'EUR',
+      dividends,
+      splits,
+      closes,
+    },
+  };
+}
+
+function getDefaultYahooChartFetcher(): YahooChartFetcher {
+  const client = getYfClient();
+  return async (yahooSymbol: string, window: CorporateEventsWindow) => {
+    const rawFromMs = Date.parse(window.from);
+    const rawToMs = Date.parse(window.to);
+    const fromMs = Number.isFinite(rawFromMs) ? rawFromMs : 0;
+    // `yahooFinance.chart()` lanza error si `Math.floor(period1/1000) === Math.floor(period2/1000)`.
+    const toMs = Number.isFinite(rawToMs) ? Math.max(rawToMs, fromMs + 60_000) : fromMs + 60_000;
+
+    const chart = await client.chart(
+      yahooSymbol,
+      {
+        period1: new Date(fromMs),
+        period2: new Date(toMs),
+        interval: '1d',
+        events: 'div,splits',
+      },
+      { validateResult: false },
+    );
+    return (chart ?? null) as YahooChartLike | null;
+  };
+}
+
+/**
+ * Crea el proveedor de eventos corporativos (dividendos, splits y cierres diarios) en EUR
+ * respaldado por `yahooFinance.chart(yahooSymbol, { period1, period2, events: 'div,splits' })`.
+ */
+export function createYahooCorporateEventsProvider(
+  chartFetcher: YahooChartFetcher = getDefaultYahooChartFetcher(),
+): SandboxCorporateEventsProvider {
+  return {
+    async getCorporateEvents(
+      rawTicker: string,
+      window: CorporateEventsWindow,
+    ): Promise<CorporateEventsValidationResult> {
+      const clean = typeof rawTicker === 'string' ? rawTicker.trim().toUpperCase() : '';
+      if (!clean) {
+        return {
+          ok: false,
+          code: 'unknown_ticker',
+          reason: 'Falta el ticker del ETF al consultar eventos corporativos.',
+        };
+      }
+      const etf = getSandboxEtf(clean);
+      if (!etf) {
+        return {
+          ok: false,
+          code: 'unknown_ticker',
+          reason: `El ETF ${clean} no pertenece al catálogo del simulador.`,
+        };
+      }
+
+      try {
+        const rawChart = await chartFetcher(etf.yahooSymbol, window);
+        return validateYahooCorporateEvents(etf, rawChart);
+      } catch {
+        return {
+          ok: false,
+          code: 'events_unavailable',
+          reason: `No se pudieron consultar los eventos corporativos de ${etf.ticker} (${etf.yahooSymbol}) en Yahoo Finance; se reintentará en la próxima apertura.`,
         };
       }
     },
