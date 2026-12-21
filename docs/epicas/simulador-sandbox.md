@@ -485,4 +485,4 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 1. Crear la rama desde `origin/master`: `git fetch origin master` y luego `git checkout -b <rama> origin/master`.
 2. Antes de crear la PR: `git fetch origin master`, integrar `origin/master`, resolver conflictos, repetir `npx tsc -b` y `npm run lint`.
 3. Commits en español con estilo `feat:` / `fix:` / `chore:`.
-4. Actualizar la tabla de historias de este documento en la misma PR que cambia el estado.
+4. No editar la tabla de historias: la actualiza el propietario (o Claude) al fusionar cada PR, para evitar conflictos entre historias en paralelo. Sí se añade la entrada del Registro de traspasos y, si la historia fija una decisión, su contrato.
