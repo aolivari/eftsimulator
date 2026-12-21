@@ -43,7 +43,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-12 | Feature sandbox y alta de cartera | helium | SBX-10 | fusionada | — | [#50](https://github.com/aolivari/eftsimulator/pull/50) |
 | SBX-13 | Pantalla "Mi cartera" | helium | SBX-08, SBX-12 | fusionada | — | [#51](https://github.com/aolivari/eftsimulator/pull/51) |
 | SBX-14 | Pantalla "Mercado": comprar y vender | helium | SBX-12 | fusionada | — | [#52](https://github.com/aolivari/eftsimulator/pull/52) |
-| SBX-15 | Historial de operaciones | flash | SBX-12 | pendiente | — | — |
+| SBX-15 | Historial de operaciones | hydrogen | SBX-12 | fusionada | — | [#53](https://github.com/aolivari/eftsimulator/pull/53) |
 | SBX-16 | Gráfica: tu cartera frente al plan automático | sonet | SBX-07, SBX-11, SBX-13 | pendiente | — | — |
 | SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
 | SBX-18 | El sandbox pasa a ser la portada | opus | SBX-13, SBX-14 | pendiente | — | — |
