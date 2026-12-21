@@ -446,6 +446,14 @@ Completar cuando una historia fija una decisión que otra necesita.
 - **Cobertura**: las 7 clases de activo, sin apalancados ni inversos, con 7 ETFs de distribución (`VWRL`, `VUSA`, `IUSA`, `EQQQ`, `VHYL`, `IEAC`, `EUNH`).
 - **Verificación**: `node scripts/sandbox/verificar-catalogo.mjs` comprueba integridad y precio en vivo en EUR en Yahoo Finance.
 
+### SBX-06 · Dividendos (`src/engine/sandbox/dividends.ts`)
+- **Evento**: `DividendEvent { ticker, exDate, amountPerShare (bruto en EUR), payDate? }`. De dónde salen los eventos lo decide SBX-11.
+- **Quién cobra**: solo las participaciones con `executedAt` **estrictamente anterior** a `exDate` (compra el día ex = no cobra; venta antes de la ex = no cobra). `sharesHeldBefore(operations, ticker, exDate)`.
+- **Operación**: `resolveDividend` / `planDividends(operations, events, { portfolioId, isDistributing? })` devuelven `DividendOperation` con `amount` bruto = `roundEur(participaciones × amountPerShare)`, `withholding: 0.19` (`DIVIDEND_WITHHOLDING`) y `netAmount` neto; `executedAt = payDate ?? exDate`; `exDate` normalizada a ISO UTC. Las omitidas van en `skipped` con `reason` (`invalid_event`, `not_distributing`, `no_shares`, `zero_amount`, `already_registered`) y mensaje en español.
+- **Idempotencia**: clave determinista `dividend:<ticker>|<exDate ISO UTC>` (`dividendIdempotencyKey`). Un evento ya presente en el libro (mismo ticker y mismo instante ex) se omite, así que SBX-11 puede volver a pasar todos los eventos en cada apertura. La base de datos también rechaza el mismo ticker + `ex_date` con otra clave.
+- **Impuestos**: `summarizeDividendWithholding(operations)` devuelve bruto, retención y neto, total y por año natural UTC de `executedAt`; SBX-05 puede usarlo o leer `amount`/`netAmount`/`withholding` de cada operación.
+- **Aviso para SBX-11**: el libro exige tener participaciones del ticker al aplicar el dividendo. Si el usuario vendió todo entre la fecha ex y el pago, `appendOperation` lo rechazará (`insufficient_shares`): registrar los dividendos en orden cronológico o fechar la operación en `exDate` (omitir `payDate`) evita el caso.
+
 ### SBX-19 · Instantánea de series históricas (`api/_campaign/series.json`)
 - Ubicación: `api/_campaign/series.json` (solo servidor; la carpeta `_campaign` impide que Vercel lo exponga como función y no entra en el bundle de Vite).
 - Estructura principal:
@@ -489,6 +497,12 @@ Completar cuando una historia fija una decisión que otra necesita.
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-21 · SBX-06 · sonet · en revisión
+- Hecho: `src/engine/sandbox/dividends.ts` convierte eventos de dividendo en operaciones `dividend` (solo cobra quien tenía participaciones antes de la fecha ex, retención del 19 % guardada en la operación, idempotente por ticker + fecha ex) y resume la retención por año para impuestos. 8 tests nuevos en `scripts/sandbox/sandbox.test.ts` (74 en total).
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-06".
+- Pendiente o bloqueo: ninguno. SBX-11 debe obtener los eventos de dividendo (fuente por decidir) y tener en cuenta el aviso sobre ventas entre la fecha ex y el pago.
+- Archivos tocados: `src/engine/sandbox/dividends.ts` (nuevo), `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
 ### 2026-12-21 · SBX-05 · opus · en revisión
 - Hecho: `src/engine/sandbox/taxes.ts` con `estimateTaxes` (lotes FIFO reutilizando `consumeFifo`, compensación de pérdidas en el año natural, dividendos con retención y custodia deducible), `savingsTax`, `taxYear`, `netValueAfterTaxes`, la constante única `SAVINGS_TAX_BRACKETS` verificada en el manual de Renta 2025 de la AEAT y el texto `TAX_ESTIMATE_NOTE`. Tipos `SavingsTaxBracket`, `RealizedLotPart`, `RealizedGain`, `TaxYearSummary` y `TaxEstimate` en `src/types/sandbox.ts`. 17 tests nuevos en `scripts/sandbox/sandbox.test.ts` (compras a distinto precio, venta parcial, pérdidas en el mismo año y en otro, compensación con dividendos, cambio de tramo, año en hora de Madrid, provisión sin tocar el efectivo); `npm run test:sandbox` pasa 83/83.
