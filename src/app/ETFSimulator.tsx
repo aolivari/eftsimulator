@@ -8,7 +8,6 @@ import {
   Gauge,
   Layers,
   LayoutGrid,
-  LogIn,
   Newspaper,
   ShieldAlert,
   Table2,
@@ -31,17 +30,15 @@ import {
 } from '../engine/cycleSimulator';
 import { getDefault10YearTimelinePlan } from '../data/multiYearTimelinePresets';
 import {
-  Badge,
   Button,
-  Card,
   Tabs,
-  ViewTemplate,
   useDebouncedValue,
   type TabsBottomBarItem,
 } from '../shared/ui';
 import { formatCurrency, NUMBER_LOCALE } from '../shared/utils';
 import { AccountBar, useAuth } from '../features/cuentas';
 import { SandboxView } from '../features/sandbox';
+import { CampanaView } from '../features/campana';
 import { EmptyPlanGuide, MonteCarloPanel, SimulacionView } from '../features/simulacion';
 import { CarteraView, type FamousPortfolioModel } from '../features/cartera';
 import { CiclosView, CycleTimelineModal } from '../features/ciclos';
@@ -83,96 +80,6 @@ const MORE_MOBILE_TABS: { value: TabId; label: string; icon: React.ReactNode }[]
   { value: 'news', label: 'Noticias', icon: <Newspaper className="h-4 w-4" strokeWidth={1.75} /> },
   { value: 'cases', label: 'Casos y valor', icon: <Briefcase className="h-4 w-4" strokeWidth={1.75} /> },
 ];
-
-// Vista educativa provisional de Campaña hasta que SBX-22 monte <CampanaView />
-function CampanaPlaceholderPanel({
-  showAuthAction,
-  onOpenAuth,
-  onOpenSandbox,
-  onOpenCalculator,
-}: {
-  showAuthAction: boolean;
-  onOpenAuth: () => void;
-  onOpenSandbox: () => void;
-  onOpenCalculator: () => void;
-}) {
-  return (
-    <ViewTemplate.Root id="campana-view">
-      <ViewTemplate.Header
-        title="Campaña en solitario"
-        description="Simulador con precios de mercado y dinero ficticio por niveles: crisis históricas con fechas ocultas y retos temporales en vivo."
-        badge={<Badge tone="slate">Dinero ficticio</Badge>}
-        actions={
-          showAuthAction ? (
-            <Button type="button" variant="primary" size="sm" onClick={onOpenAuth}>
-              <LogIn className="w-4 h-4" aria-hidden="true" />
-              Iniciar sesión o crear cuenta
-            </Button>
-          ) : undefined
-        }
-      />
-
-      <ViewTemplate.Section id="campana-intro" variant="card">
-        <div className="p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
-            <div className="space-y-1 max-w-2xl">
-              <h3 className="text-base font-semibold text-slate-900">
-                Dos modos de práctica en solitario
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Cada nivel parte con un capital ficticio fijo y evalúa el control de caídas y el resultado frente a un plan automático, sin clasificaciones públicas ni recomendaciones.
-              </p>
-            </div>
-            <Badge tone="slate">En preparación</Badge>
-          </div>
-
-          <ViewTemplate.Grid cols={2}>
-            <Card.Root className="bg-slate-50/50">
-              <Card.Body className="p-4 space-y-1.5">
-                <h4 className="text-sm font-semibold text-slate-900">
-                  Máquina del tiempo (crisis pasadas)
-                </h4>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Cinco recorridos históricos con fechas ocultas hasta el final. Partes con 10.000 € y 300 € al mes en dinero ficticio entre 7 clases de activo en euros.
-                </p>
-              </Card.Body>
-            </Card.Root>
-
-            <Card.Root className="bg-slate-50/50">
-              <Card.Body className="p-4 space-y-1.5">
-                <h4 className="text-sm font-semibold text-slate-900">
-                  Retos con precios en vivo
-                </h4>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Partidas temporales con 10.000 € ficticios sobre precios de mercado en euros y un límite de caída máxima definido de antemano.
-                </p>
-              </Card.Body>
-            </Card.Root>
-          </ViewTemplate.Grid>
-
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Contenido exclusivamente educativo con dinero ficticio. No constituye asesoramiento financiero ni indica qué activos elegir.
-          </p>
-        </div>
-
-        <ViewTemplate.Footer className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-slate-600">
-            Requiere cuenta para guardar el progreso de los niveles; las herramientas de cálculo están abiertas sin registro.
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="secondary" size="sm" onClick={onOpenSandbox}>
-              Ir al Sandbox
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </Button>
-            <Button type="button" variant="secondary" size="sm" onClick={onOpenCalculator}>
-              Abrir calculadora sin registro
-            </Button>
-          </div>
-        </ViewTemplate.Footer>
-      </ViewTemplate.Section>
-    </ViewTemplate.Root>
-  );
-}
 
 // Marca del producto: tres columnas de libro de cuentas que crecen; la última, en azul de datos
 function ProductMark({ className = '' }: { className?: string }) {
@@ -562,13 +469,11 @@ export function ETFSimulator() {
             )}
           </Tabs.Panel>
 
-          {/* Pestaña → Feature: campana (SBX-22 sustituirá este panel por <CampanaView />) */}
+          {/* Pestaña → Feature: campana */}
           <Tabs.Panel value="campana">
-            <CampanaPlaceholderPanel
-              showAuthAction={!auth.loading && auth.enabled && !auth.user}
+            <CampanaView
               onOpenAuth={() => setAuthModalOpen(true)}
-              onOpenSandbox={() => selectTab('sandbox')}
-              onOpenCalculator={() => selectTab('overview')}
+              onOpenCalculator={() => setActiveTab('overview')}
             />
           </Tabs.Panel>
 
