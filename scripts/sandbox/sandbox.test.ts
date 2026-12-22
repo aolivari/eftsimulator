@@ -6325,6 +6325,139 @@ sbx25_describe('SBX-25 · Retos en vivo: definición y evaluación', () => {
   });
 });
 
+// ─── SBX-29 · Guardrail de cumplimiento legal, educativo y visual ──────────────
+
+describe('SBX-29 · Cumplimiento legal, educativo y visual', () => {
+  it('no contiene expresiones prohibidas ni emojis en sandbox, campaña y catálogo', async () => {
+    const sbx29_fs = await import('node:fs');
+    const sbx29_path = await import('node:path');
+    const sbx29_url = await import('node:url');
+    const { default: sbx29_assert } = await import('node:assert/strict');
+
+    const sbx29_root = sbx29_path.resolve(
+      sbx29_path.dirname(sbx29_url.fileURLToPath(import.meta.url)),
+      '../..',
+    );
+
+    const sbx29_collectFiles = (sbx29_target: string): string[] => {
+      const sbx29_abs = sbx29_path.join(sbx29_root, sbx29_target);
+      const sbx29_stat = sbx29_fs.statSync(sbx29_abs);
+      if (!sbx29_stat.isDirectory()) return [sbx29_abs];
+      return sbx29_fs.readdirSync(sbx29_abs).flatMap((sbx29_entry) => {
+        const sbx29_rel = sbx29_path.join(sbx29_target, sbx29_entry);
+        return sbx29_collectFiles(sbx29_rel);
+      });
+    };
+
+    const sbx29_files = [
+      'src/features/sandbox',
+      'src/features/campana',
+      'src/data/sandboxCatalog.ts',
+      'src/shared/ui/organisms/SandboxOrderTicket.tsx',
+      'src/app/ETFSimulator.tsx',
+    ]
+      .flatMap(sbx29_collectFiles)
+      .filter((sbx29_file) => /\.(ts|tsx)$/.test(sbx29_file));
+
+    sbx29_assert.ok(sbx29_files.length > 0);
+
+    const sbx29_prohibitedPatterns: Array<{ label: string; regex: RegExp }> = [
+      { label: 'trading real', regex: /trading real/i },
+      { label: 'te conviene', regex: /te conviene/i },
+      { label: 'rentabilidad garantizada', regex: /rentabilidad garantizada/i },
+      { label: 'asesoramiento personalizado', regex: /asesoramiento personalizado/i },
+      { label: 'deberías', regex: /deber[ií]as/i },
+      { label: 'mejor opción', regex: /mejor opci[oó]n/i },
+      { label: 'debiste', regex: /\bdebiste\b/i },
+      { label: 'acierto', regex: /\bacierto\b/i },
+      { label: 'emoji pictográfico', regex: /\p{Extended_Pictographic}/u },
+    ];
+
+    for (const sbx29_file of sbx29_files) {
+      const sbx29_content = sbx29_fs.readFileSync(sbx29_file, 'utf8');
+      for (const sbx29_rule of sbx29_prohibitedPatterns) {
+        sbx29_assert.equal(
+          sbx29_rule.regex.test(sbx29_content),
+          false,
+          `Expresión prohibida (${sbx29_rule.label}) encontrada en ${sbx29_path.relative(sbx29_root, sbx29_file)}`,
+        );
+      }
+    }
+
+    const sbx29_createForm = sbx29_fs.readFileSync(
+      sbx29_path.join(sbx29_root, 'src/features/sandbox/components/SandboxCreateForm.tsx'),
+      'utf8',
+    );
+    sbx29_assert.equal(
+      /broker\.badge/.test(sbx29_createForm),
+      false,
+      'SandboxCreateForm no debe renderizar broker.badge ("Recomendado")',
+    );
+  });
+
+  it('incluye los avisos legales clave en Sandbox, Campaña, pie general y nota fiscal', async () => {
+    const sbx29_fs = await import('node:fs');
+    const sbx29_path = await import('node:path');
+    const sbx29_url = await import('node:url');
+    const { default: sbx29_assert } = await import('node:assert/strict');
+
+    const sbx29_root = sbx29_path.resolve(
+      sbx29_path.dirname(sbx29_url.fileURLToPath(import.meta.url)),
+      '../..',
+    );
+
+    const sbx29_requiredNoticeFiles = [
+      'src/features/sandbox/components/SandboxView.tsx',
+      'src/features/sandbox/components/SandboxGuestInvite.tsx',
+      'src/features/campana/components/CampanaView.tsx',
+      'src/features/campana/components/CampanaGuestInvite.tsx',
+      'src/app/ETFSimulator.tsx',
+    ];
+
+    const sbx29_requiredFragments = [
+      /dinero ficticio/i,
+      /sin ejecución de órdenes reales/i,
+      /fuente pública no oficial \(Yahoo Finance\)/i,
+      /último cierre/i,
+      /estimación fiscal simplificada/i,
+      /no sustituye asesoramiento fiscal/i,
+      /CNMV \/ MiFID/i,
+    ];
+
+    for (const sbx29_relPath of sbx29_requiredNoticeFiles) {
+      const sbx29_content = sbx29_fs.readFileSync(sbx29_path.join(sbx29_root, sbx29_relPath), 'utf8');
+      for (const sbx29_fragment of sbx29_requiredFragments) {
+        sbx29_assert.ok(
+          sbx29_fragment.test(sbx29_content),
+          `Falta el aviso legal requerido (${sbx29_fragment}) en ${sbx29_relPath}`,
+        );
+      }
+    }
+
+    const sbx29_taxesSource = sbx29_fs.readFileSync(
+      sbx29_path.join(sbx29_root, 'src/engine/sandbox/taxes.ts'),
+      'utf8',
+    );
+    sbx29_assert.match(sbx29_taxesSource, /cálculo simplificado/i);
+    sbx29_assert.match(sbx29_taxesSource, /asesoramiento fiscal/i);
+    sbx29_assert.match(sbx29_taxesSource, /CNMV \/ MiFID/i);
+
+    for (const sbx29_taxConsumer of [
+      'src/features/sandbox/components/SandboxPortfolioPanel.tsx',
+      'src/features/campana/components/CampanaPlayPanel.tsx',
+      'src/features/campana/components/CampanaResultPanel.tsx',
+      'src/features/campana/components/CampanaLivePanel.tsx',
+    ]) {
+      const sbx29_content = sbx29_fs.readFileSync(sbx29_path.join(sbx29_root, sbx29_taxConsumer), 'utf8');
+      sbx29_assert.match(
+        sbx29_content,
+        /taxNote/,
+        `${sbx29_taxConsumer} debe mostrar la nota fiscal taxNote`,
+      );
+    }
+  });
+});
+
 
 
 

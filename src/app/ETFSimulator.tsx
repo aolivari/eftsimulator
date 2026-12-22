@@ -60,6 +60,9 @@ const DEFAULT_PARAMS: SimulationParams = {
 // Pausa sin cambios antes de recalcular todo (sliders, inputs numéricos y pesos de cartera)
 const RECALC_DELAY_MS = 600;
 
+const GENERAL_LEGAL_NOTICE =
+  'Simulador educativo con dinero ficticio y rentabilidades supuestas, sin ejecución de órdenes reales en mercado. Los precios proceden de fuente pública no oficial (Yahoo Finance), pueden presentar retraso o corresponder al último cierre cuando el mercado está cerrado. Los impuestos mostrados son una estimación fiscal simplificada que no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID).';
+
 // Pestañas principales: Sandbox y Campaña delante; calculadora como herramientas sin registro
 type TabId =
   | 'sandbox'
@@ -388,7 +391,7 @@ export function ETFSimulator() {
           </Tabs.SideList>
 
           <p className="px-3 pt-6 text-xs leading-5 text-slate-600">
-            Simulador educativo con precios de mercado, dinero ficticio y rentabilidades supuestas. No es asesoramiento financiero.
+            {GENERAL_LEGAL_NOTICE}
           </p>
         </aside>
 
@@ -588,7 +591,7 @@ export function ETFSimulator() {
           {/* ──────────────── Pie ──────────────── */}
           <footer className="mt-10 border-t border-slate-200 pt-5 lg:hidden">
             <p className="text-xs leading-5 text-slate-600">
-              Simulador educativo con precios de mercado, dinero ficticio y rentabilidades supuestas. No es asesoramiento financiero.
+              {GENERAL_LEGAL_NOTICE}
             </p>
           </footer>
         </div>

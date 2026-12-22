@@ -4,6 +4,9 @@ import { Badge, Button, Card, ViewTemplate } from '../../../shared/ui';
 import { AuthModal, useAuth } from '../../cuentas';
 import type { SandboxGuestInviteProps } from '../types';
 
+const SANDBOX_GUEST_NOTICE =
+  'Simulador exclusivamente educativo con dinero ficticio, sin ejecución de órdenes reales en mercado. Los precios proceden de fuente pública no oficial (Yahoo Finance), pueden presentar retraso o corresponder al último cierre cuando el mercado está cerrado. Los impuestos mostrados son una estimación fiscal simplificada que no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID). Las herramientas de cálculo actuales siguen abiertas sin necesidad de cuenta.';
+
 const SANDBOX_FEATURES = [
   {
     title: 'Precios de mercado en euros',
@@ -84,9 +87,13 @@ export function SandboxGuestInvite({ onOpenAuth }: SandboxGuestInviteProps) {
             </div>
           )}
 
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Herramienta exclusivamente educativa con dinero ficticio. No ofrece asesoramiento financiero ni recomendaciones de inversión, y las herramientas de cálculo actuales siguen abiertas sin necesidad de cuenta.
-          </p>
+          <div
+            role="note"
+            className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600"
+          >
+            <Info className="w-4 h-4 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" />
+            <p className="leading-relaxed">{SANDBOX_GUEST_NOTICE}</p>
+          </div>
         </div>
       </ViewTemplate.Section>
 

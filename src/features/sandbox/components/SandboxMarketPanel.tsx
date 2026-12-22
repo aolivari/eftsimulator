@@ -461,7 +461,7 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
                   Catálogo de ETFs en EUR
                 </h3>
                 <p className="text-xs text-slate-600">
-                  Selecciona un instrumento para consultar su precio verificado y lanzar una orden manual ficticia.
+                  Selecciona un instrumento para consultar su precio en euros (fuente pública no oficial Yahoo Finance) y lanzar una orden manual ficticia.
                 </p>
               </div>
               <Badge tone="slate">
@@ -672,6 +672,7 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
             onSelectBudgetPreset={handleSelectBudgetPreset}
             feeHelp={SANDBOX_HELP.orderFee}
             fifoHelp={SANDBOX_HELP.fifoAndTaxes}
+            disclaimer="Simulación con dinero ficticio, sin ejecución de órdenes reales en mercado. Precio de fuente pública no oficial (Yahoo Finance), con posible retraso o último cierre."
           />
         </div>
       </div>
