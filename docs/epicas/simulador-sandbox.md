@@ -55,7 +55,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-24 | Resultado del nivel | helium | SBX-23 | fusionada | — | [#61](https://github.com/aolivari/eftsimulator/pull/61) |
 | SBX-25 | Retos en vivo: definición y evaluación | sonet | SBX-11, SBX-21 | pendiente | — | — |
 | SBX-26 | Retos en vivo: interfaz | sonet | SBX-18, SBX-22, SBX-25 | pendiente | — | — |
-| SBX-27 | Textos de niveles y ayudas | haiku | SBX-20, SBX-24 | pendiente | — | — |
+| SBX-27 | Textos de niveles y ayudas | hydrogen | SBX-20, SBX-24 | fusionada | — | [#62](https://github.com/aolivari/eftsimulator/pull/62) |
 | SBX-28 | Revisión de trampas y seguridad | opus | SBX-16, SBX-17, SBX-21, SBX-25 | pendiente | — | — |
 | SBX-29 | Revisión de cumplimiento | haiku | SBX-24, SBX-26, SBX-27 | pendiente | — | — |
 | SBX-30 | Documentación y limpieza | flash | SBX-28, SBX-29 | pendiente | — | — |
