@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Info, Loader2, RefreshCw, Star } from 'lucide-react';
-import { BROKER_CONFIGS } from '../../../data/brokers';
+import { AlertCircle, Info, Loader2, RefreshCw, Star } from 'lucide-react';
 import { Badge, Button, Card, Tabs, ViewTemplate } from '../../../shared/ui';
-import { formatCurrency, formatPercent } from '../../../shared/utils';
+import { formatCurrency } from '../../../shared/utils';
 import type {
   CampaignHistoryLevelId,
   CampaignLevelsResponseBody,
@@ -11,7 +10,6 @@ import type {
 import { useAuth } from '../../cuentas';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type {
-  CampanaPlayProps,
   CampanaResultProps,
   CampanaViewProps,
   CampaignTabMode,
@@ -19,6 +17,7 @@ import type {
 } from '../types';
 import { CampanaGuestInvite } from './CampanaGuestInvite';
 import { CampanaLevelMap } from './CampanaLevelMap';
+import { CampanaPlayPanel } from './CampanaPlayPanel';
 
 const DEFAULT_BROKER_ID = 'myinvestor';
 
@@ -37,96 +36,6 @@ function getErrorMessage(err: unknown, fallback: string): string {
     return err.message;
   }
   return fallback;
-}
-
-function DefaultPlayFallback({
-  snapshot,
-  onBackToMap,
-  onReload,
-}: CampanaPlayProps) {
-  const brokerName =
-    BROKER_CONFIGS.find((b) => b.id === snapshot.portfolio.brokerId)?.name ??
-    snapshot.portfolio.brokerId;
-
-  return (
-    <ViewTemplate.Section id="campana-play-fallback" variant="card">
-      <div className="p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-base font-semibold text-slate-900">
-                {snapshot.level.publicTitle}
-              </h3>
-              <Badge tone="slate">
-                <span className="num">
-                  {snapshot.monthLabel} de {snapshot.totalMonths}
-                </span>
-              </Badge>
-            </div>
-            <p className="text-xs text-slate-600">
-              Bróker: <strong className="font-medium text-slate-900">{brokerName}</strong>
-              {' · '}
-              Efectivo ficticio:{' '}
-              <strong className="num font-medium text-slate-900">
-                {formatCurrency(snapshot.state.cash, 2)} €
-              </strong>
-              {' · '}
-              Valor total:{' '}
-              <strong className="num font-medium text-slate-900">
-                {formatCurrency(snapshot.valuation.totalValue, 2)} €
-              </strong>
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => void onReload()}>
-              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-              Actualizar
-            </Button>
-            <Button type="button" variant="secondary" size="sm" onClick={onBackToMap}>
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-              Volver al mapa de niveles
-            </Button>
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          <h4 className="text-sm font-semibold text-slate-900">
-            Clases de activo en {snapshot.monthLabel} (base 100)
-          </h4>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {snapshot.assets.map((asset) => {
-              const change = asset.changeSinceStartPct;
-              const changeClass =
-                change > 0
-                  ? 'text-emerald-700'
-                  : change < 0
-                    ? 'text-rose-700'
-                    : 'text-slate-500';
-              return (
-                <div
-                  key={asset.ticker}
-                  className="rounded-lg border border-slate-200 bg-white p-3 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900">{asset.label}</span>
-                    <span className={`num text-xs font-medium ${changeClass}`}>
-                      {change > 0 ? '+' : ''}
-                      {formatPercent(change, 2)} %
-                    </span>
-                  </div>
-                  <div className="num text-sm font-semibold text-slate-900">
-                    {formatCurrency(asset.currentPrice, 2)} €
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">{asset.description}</p>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-    </ViewTemplate.Section>
-  );
 }
 
 function DefaultResultFallback({
@@ -521,7 +430,7 @@ export function CampanaView({
                     onFinished: handleFinished,
                   })
                 ) : (
-                  <DefaultPlayFallback
+                  <CampanaPlayPanel
                     snapshot={activeSnapshot}
                     onSnapshotChange={(next) => {
                       setActiveSnapshot(next);
