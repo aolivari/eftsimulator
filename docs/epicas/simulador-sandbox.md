@@ -708,6 +708,16 @@ Inventario completo de textos con implicación legal, notas fiscales, avisos de 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
+### 2026-12-22 · SBX-30 · haiku · en revisión
+- Hecho: `AGENTS.md`, `README.md` y `.env.example` puestos al día con lo que hay en `master`. En `AGENTS.md`: las 9 pestañas (con el sandbox como portada), las features `sandbox/`, `campana/`, `noticias/`, `casos-uso/` y el stub `holdings/`, `api/sandbox.ts` con sus acciones, los módulos `_sandbox/` y `_campaign/`, las 8 tablas y las 2 RPC, las variables de entorno completas, el cron de noticias, los tests (`test:sandbox`, `test:holdings`, `test:pipeline`) y las trampas 7 a 13 (ids `nivel_N`, repo público, límite de funciones de Vercel, precio con mercado cerrado, escrituras y límites, `portfolioId` ajeno, ingesta sin cron). En `README.md`: qué hace cada pestaña y si pide cuenta, cómo funciona el sandbox y comprobaciones. En `.env.example`: `SUPABASE_URL` como alternativa y las variables de Telegram y Trello como opcionales.
+- Verificado: `npx tsc -b`, `npm run lint`, `npm run build`, `npm run test:sandbox` (213/213), `npm run test:holdings` (9/9) y `npm run test:pipeline` (5/5). No se ha tocado `api/`, `src/` ni `supabase/`, así que la comprobación de tipos de `api/` no aplica.
+- Decisiones que afectan a otras historias: ninguna nueva. No se cambió ningún contrato.
+- Pendiente o bloqueo, para decidir el propietario:
+  - `src/features/ciclos/components/CycleSimulator.tsx` ("Mejor que invertir todo al inicio") y `CycleTimelineModal.tsx` ("te beneficia en el largo plazo") siguen con texto que juzga, contra la regla de la épica. Están fuera de los archivos de esta historia, así que no se tocaron. Conviene una historia aparte o corregirlos en un cambio pequeño.
+  - `api/news/ingest` no tiene cron en `vercel.json` (solo lo tiene `api/news/pipeline`). Confirmar cómo se dispara la ingesta antes de tocar el cron (trampa 13 de `AGENTS.md`).
+  - Tabla de historias: sin tocar, la actualiza el propietario al fusionar.
+- Archivos tocados: `AGENTS.md`, `README.md`, `.env.example`, `docs/epicas/simulador-sandbox.md` (solo este registro), `AI_SUMMARY.md`.
+
 ### 2026-12-22 · SBX-28 · opus · en revisión
 - Hecho: revisadas las 5 vías de trampa de la tarjeta, con 20 tests nuevos en `scripts/sandbox/sandbox.test.ts` (bloque `SBX-28`, 213/213 en verde). Los almacenes en memoria se envuelven para emular el `UPDATE ... WHERE` condicional y los índices únicos de Supabase.
   - **Precio falso**: `buy`, `campaign_buy` y `live_buy` ignoran `price`, `amount`, `fee`, `executedAt`, `month`, `simulatedMonth` y `userId` del cliente. El motor rechaza precios e importes fuera de rango aunque vinieran de un proveedor corrupto. Sin fallos; solo se añadieron techos (`MAX_LEDGER_*`).
