@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Info, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
 import { Badge, Button, Tabs, ViewTemplate } from '../../../shared/ui';
 import { formatCurrency } from '../../../shared/utils';
@@ -17,6 +17,7 @@ import { SandboxGuestInvite } from './SandboxGuestInvite';
 import { SandboxHistoryPanel } from './SandboxHistoryPanel';
 import { SandboxMarketPanel } from './SandboxMarketPanel';
 import { SandboxPortfolioPanel } from './SandboxPortfolioPanel';
+import { SandboxResetModal } from './SandboxResetModal';
 
 
 
@@ -36,6 +37,7 @@ export function SandboxView({
   const [snapshot, setSnapshot] = useState<ActivePortfolioSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
   const accessToken = auth.session?.access_token;
   const userId = auth.user?.id;
@@ -132,7 +134,21 @@ export function SandboxView({
         description="Practica con precios de mercado en euros, comisiones reales por bróker y un plan automático de referencia."
         badge={<Badge tone="slate">Dinero ficticio</Badge>}
         actions={
-          panelProps && renderHeaderActions ? renderHeaderActions(panelProps) : undefined
+          panelProps
+            ? renderHeaderActions
+              ? renderHeaderActions(panelProps)
+              : (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setResetModalOpen(true)}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    Reiniciar cartera
+                  </Button>
+                )
+            : undefined
         }
       />
 
@@ -266,6 +282,19 @@ export function SandboxView({
               )}
             </Tabs.Panel>
           </Tabs.Root>
+
+          <SandboxResetModal
+            isOpen={resetModalOpen}
+            portfolioId={snapshot.portfolio.id}
+            brokerName={brokerName ?? snapshot.portfolio.brokerId}
+            onClose={() => setResetModalOpen(false)}
+            onResetComplete={() => {
+              setResetModalOpen(false);
+              setError(null);
+              setSection('portfolio');
+              setSnapshot(null);
+            }}
+          />
         </>
       )}
     </ViewTemplate.Root>

@@ -2,6 +2,7 @@ import { supabase } from '../../../shared/lib';
 import type {
   BuySandboxEtfInput,
   CreateSandboxPortfolioInput,
+  ResetSandboxPortfolioInput,
   SandboxApiErrorBody,
   SandboxClientErrorCode,
   SandboxComparisonResponse,
@@ -9,6 +10,7 @@ import type {
   SandboxErrorCode,
   SandboxOrderResponse,
   SandboxQuoteResponse,
+  SandboxResetResponse,
   SandboxStateResponse,
   SellSandboxEtfInput,
 } from '../types';
@@ -224,6 +226,19 @@ export async function getSandboxComparison(): Promise<SandboxComparisonResponse>
   });
 }
 
+/** Archiva la cartera sandbox activa (sin borrar su histórico) para empezar una nueva (SBX-17). */
+export async function resetSandboxPortfolio(
+  input?: ResetSandboxPortfolioInput,
+): Promise<SandboxResetResponse> {
+  return requestSandbox<SandboxResetResponse>(SANDBOX_ENDPOINT, {
+    method: 'POST',
+    body: {
+      action: 'reset',
+      ...(input?.portfolioId ? { portfolioId: input.portfolioId } : {}),
+    },
+  });
+}
+
 export const sandboxService = {
   getSandboxState,
   createSandboxPortfolio,
@@ -231,4 +246,5 @@ export const sandboxService = {
   sellSandboxEtf,
   getSandboxQuotes,
   getSandboxComparison,
+  resetSandboxPortfolio,
 };

@@ -70,6 +70,8 @@ export type SandboxAction =
   | 'quote'
   | 'comparison'
   | 'history'
+  | 'reset'
+  | 'archive'
   | CampaignAction;
 
 export type SandboxErrorCode =
@@ -203,6 +205,12 @@ export interface SandboxComparisonResponseBody {
   summary: SandboxComparisonSummary;
 }
 
+export interface SandboxResetResponseBody extends EmptyPortfolioSnapshot {
+  ok: true;
+  /** Identificador de la cartera archivada (o `null` si ya no había ninguna activa). */
+  archivedPortfolioId: string | null;
+}
+
 export type SandboxApiResponseBody =
   | SandboxApiErrorBody
   | SandboxStateResponseBody
@@ -210,6 +218,7 @@ export type SandboxApiResponseBody =
   | SandboxOrderResponseBody
   | SandboxQuoteResponseBody
   | SandboxComparisonResponseBody
+  | SandboxResetResponseBody
   | CampaignLevelsResponseBody
   | CampaignStartResponseBody
   | CampaignStateResponseBody
@@ -283,6 +292,8 @@ const VALID_ACTIONS = new Set<SandboxAction>([
   'quote',
   'comparison',
   'history',
+  'reset',
+  'archive',
   'campaign_levels',
   'campaign_start',
   'campaign_state',
@@ -856,6 +867,82 @@ export async function handleSandboxRequest(
       if (!('snapshot' in snap)) return snap;
 
       return { status: 200, body: { ok: true, ...snap.snapshot } };
+    }
+
+    // ─── Acción: reset / archive (archiva la cartera sandbox activa sin borrar operaciones, SBX-17) ───
+    if (action === 'reset' || action === 'archive') {
+      if (!deps.store.updatePortfolio) {
+        return fail(
+          500,
+          'server_misconfigured',
+          'El almacén de carteras no soporta el archivado de carteras.',
+        );
+      }
+
+      const rawPortfolioId =
+        payload.portfolioId !== undefined
+          ? payload.portfolioId
+          : firstQueryString(req.query.portfolioId);
+
+      let archivedPortfolioId: string | null = null;
+
+      if (rawPortfolioId !== undefined && rawPortfolioId !== null) {
+        if (typeof rawPortfolioId !== 'string' || rawPortfolioId.trim() === '') {
+          return fail(400, 'invalid_portfolio', 'El identificador de la cartera no es válido.');
+        }
+        const requestedId = rawPortfolioId.trim();
+        const record = await deps.store.findPortfolioById(userId, requestedId);
+        if (!record) {
+          return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+        }
+        if (record.portfolio.mode !== 'sandbox') {
+          return fail(400, 'invalid_portfolio', 'Solo se pueden reiniciar carteras del modo sandbox.');
+        }
+        if (record.portfolio.status === 'active') {
+          const updated = await deps.store.updatePortfolio({
+            userId,
+            portfolioId: record.portfolio.id,
+            status: 'archived',
+          });
+          if (!updated) {
+            return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+          }
+          archivedPortfolioId = updated.portfolio.id;
+        } else if (record.portfolio.status === 'archived') {
+          // Idempotencia: un reintento sobre una cartera ya archivada responde limpio.
+          archivedPortfolioId = record.portfolio.id;
+        } else {
+          return fail(409, 'portfolio_not_active', 'La cartera no está activa.');
+        }
+      } else {
+        const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+        if (active) {
+          const updated = await deps.store.updatePortfolio({
+            userId,
+            portfolioId: active.portfolio.id,
+            status: 'archived',
+          });
+          if (!updated) {
+            return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+          }
+          archivedPortfolioId = updated.portfolio.id;
+        }
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          archivedPortfolioId,
+          portfolio: null,
+          operations: [],
+          state: null,
+          valuation: null,
+          taxes: null,
+          taxNote: TAX_ESTIMATE_NOTE,
+          accrual: null,
+        },
+      };
     }
 
     // ─── Acción: comparison / history (serie diaria comparada frente al plan automático, SBX-16) ───

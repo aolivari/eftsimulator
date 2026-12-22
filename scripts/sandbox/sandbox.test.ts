@@ -5238,4 +5238,367 @@ sbx16_describe('SBX-16 · Gráfica: tu cartera frente al plan automático', () =
   });
 });
 
+// ─── SBX-17 · Reiniciar la cartera del sandbox (archivar sin borrar) ─────────
+import { describe as sbx17_describe, it as sbx17_it } from 'node:test';
+import sbx17_assert from 'node:assert/strict';
+import type {
+  SandboxResetResponseBody as sbx17_SandboxResetResponseBody,
+  SandboxServiceDeps as sbx17_SandboxServiceDeps,
+  SandboxStateResponseBody as sbx17_SandboxStateResponseBody,
+} from '../../api/_sandbox/service.ts';
+import type {
+  PortfolioRecord as sbx17_PortfolioRecord,
+  SandboxStore as sbx17_SandboxStore,
+} from '../../api/_sandbox/store.ts';
+import type { SandboxQuoteProvider as sbx17_SandboxQuoteProvider } from '../../api/_sandbox/quotes.ts';
+import type { LedgerOperation as sbx17_LedgerOperation } from '../../src/types/sandbox.ts';
+
+const { handleSandboxRequest: sbx17_handleSandboxRequest } = await import(
+  '../../api/_sandbox/service.ts'
+);
+const { deriveLedgerState: sbx17_deriveLedgerState } = await import(
+  '../../src/engine/sandbox/ledger.ts'
+);
+
+function sbx17_createMemoryStore(tokens: Record<string, string>) {
+  const portfolios = new Map<string, sbx17_PortfolioRecord>();
+  const operations = new Map<string, sbx17_LedgerOperation[]>();
+  let portfolioSeq = 1;
+  let opSeq = 1;
+
+  const store: sbx17_SandboxStore = {
+    async verifyAccessToken(token) {
+      const userId = tokens[token];
+      return userId ? { userId } : null;
+    },
+    async findActivePortfolio(userId, mode) {
+      for (const record of portfolios.values()) {
+        if (
+          record.portfolio.userId === userId &&
+          record.portfolio.mode === mode &&
+          record.portfolio.status === 'active'
+        ) {
+          return record;
+        }
+      }
+      return null;
+    },
+    async listPortfolios(userId, mode) {
+      return Array.from(portfolios.values()).filter(
+        (r) => r.portfolio.userId === userId && r.portfolio.mode === mode,
+      );
+    },
+    async findPortfolioById(userId, portfolioId) {
+      const rec = portfolios.get(portfolioId);
+      return rec && rec.portfolio.userId === userId ? rec : null;
+    },
+    async findPortfolioByCreationKey(userId, creationKey) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === userId && rec.creationKey === creationKey) {
+          return rec;
+        }
+      }
+      return null;
+    },
+    async listOperations(userId, portfolioId) {
+      const rec = portfolios.get(portfolioId);
+      if (!rec || rec.portfolio.userId !== userId) return [];
+      return [...(operations.get(portfolioId) ?? [])];
+    },
+    async createPortfolio(input) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === input.userId && rec.creationKey === input.creationKey) {
+          return { ok: true, portfolioId: rec.portfolio.id, created: false };
+        }
+      }
+      const id = `sbx17-pf-${portfolioSeq++}`;
+      const record: sbx17_PortfolioRecord = {
+        creationKey: input.creationKey,
+        portfolio: {
+          id,
+          userId: input.userId,
+          mode: input.mode,
+          brokerId: input.brokerId,
+          initialCapital: input.initialCapital,
+          monthlyContribution: input.monthlyContribution,
+          level: input.level ?? null,
+          simulatedMonth: input.simulatedMonth ?? null,
+          status: 'active',
+          createdAt: input.startedAt,
+        },
+      };
+      portfolios.set(id, record);
+      operations.set(id, [
+        {
+          id: `sbx17-op-${opSeq++}`,
+          portfolioId: id,
+          type: 'deposit',
+          executedAt: input.startedAt,
+          idempotencyKey: 'initial-deposit',
+          amount: input.initialCapital,
+        },
+      ]);
+      return { ok: true, portfolioId: id, created: true };
+    },
+    async appendOperations(input) {
+      const rec = portfolios.get(input.portfolioId);
+      if (!rec || rec.portfolio.userId !== input.userId) {
+        return { ok: false, code: 'portfolio_not_found', reason: 'Cartera no encontrada.', idempotencyKey: null };
+      }
+      if (rec.portfolio.status !== 'active') {
+        return { ok: false, code: 'portfolio_not_active', reason: 'Cartera archivada.', idempotencyKey: null };
+      }
+      const list = operations.get(input.portfolioId) ?? [];
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+      for (const rawOp of input.operations) {
+        if (list.some((existing) => existing.idempotencyKey === rawOp.idempotencyKey)) {
+          duplicates.push(rawOp.idempotencyKey);
+          continue;
+        }
+        const persisted = { ...rawOp, id: `sbx17-op-${opSeq++}`, portfolioId: input.portfolioId };
+        list.push(persisted);
+        inserted.push({ id: persisted.id, idempotencyKey: persisted.idempotencyKey });
+      }
+      operations.set(input.portfolioId, list);
+      const derived = sbx17_deriveLedgerState(list);
+      return {
+        ok: true,
+        cash: derived.ok ? derived.state.cash : 0,
+        inserted,
+        duplicates,
+      };
+    },
+    async updatePortfolio(input) {
+      const rec = portfolios.get(input.portfolioId);
+      if (!rec || rec.portfolio.userId !== input.userId) return null;
+      const updated: sbx17_PortfolioRecord = {
+        ...rec,
+        portfolio: {
+          ...rec.portfolio,
+          ...(input.simulatedMonth !== undefined ? { simulatedMonth: input.simulatedMonth } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.stars !== undefined ? { stars: input.stars } : {}),
+          ...(input.scoreSummary !== undefined ? { scoreSummary: input.scoreSummary } : {}),
+          ...(input.finishedAt !== undefined ? { finishedAt: input.finishedAt } : {}),
+        },
+      };
+      portfolios.set(input.portfolioId, updated);
+      return updated;
+    },
+  };
+
+  return { store, portfolios, operations };
+}
+
+function sbx17_createMockQuotes(prices: Record<string, number>): sbx17_SandboxQuoteProvider {
+  return {
+    async getQuote(ticker, nowIso) {
+      const price = prices[ticker];
+      if (!price) {
+        return { ok: false, status: 502, code: 'price_unavailable', reason: `Sin precio para ${ticker}` };
+      }
+      return {
+        ok: true,
+        quote: {
+          ticker,
+          yahooSymbol: `${ticker}.DE`,
+          price,
+          currency: 'EUR',
+          priceAsOf: nowIso,
+          marketState: 'REGULAR',
+          isMarketOpen: true,
+          exchange: 'GER',
+        },
+      };
+    },
+  };
+}
+
+sbx17_describe('SBX-17 · Reiniciar la cartera del sandbox (action=reset)', () => {
+  sbx17_it('exige autenticación Bearer y método POST', async () => {
+    const { store } = sbx17_createMemoryStore({ 'tok-u1': 'user-1' });
+    const deps: sbx17_SandboxServiceDeps = {
+      store,
+      quotes: sbx17_createMockQuotes({ VWCE: 120 }),
+      now: () => '2026-12-22T10:00:00.000Z',
+    };
+
+    const unauth = await sbx17_handleSandboxRequest(
+      { method: 'POST', query: {}, body: { action: 'reset' } },
+      deps,
+    );
+    sbx17_assert.equal(unauth.status, 401);
+
+    const badToken = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer token-invalido',
+        query: {},
+        body: { action: 'reset' },
+      },
+      deps,
+    );
+    sbx17_assert.equal(badToken.status, 401);
+
+    const getNotAllowed = await sbx17_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-u1',
+        query: { action: 'reset' },
+      },
+      deps,
+    );
+    sbx17_assert.equal(getNotAllowed.status, 405);
+  });
+
+  sbx17_it('archiva la cartera sin borrar filas ni operaciones, state pasa a null y permite crear una nueva', async () => {
+    const { store, portfolios, operations } = sbx17_createMemoryStore({
+      'tok-u1': 'user-1',
+      'tok-u2': 'user-2',
+    });
+    const deps: sbx17_SandboxServiceDeps = {
+      store,
+      quotes: sbx17_createMockQuotes({ VWCE: 100 }),
+      now: () => '2026-12-22T10:00:00.000Z',
+    };
+
+    // 1. Crea cartera inicial y registra una compra
+    const created1 = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'myinvestor',
+          initialCapital: 5000,
+          monthlyContribution: 200,
+          creationKey: 'sbx17-k1',
+        },
+      },
+      deps,
+    );
+    sbx17_assert.equal(created1.status, 201);
+    const firstId = (created1.body as { portfolio: { id: string } }).portfolio.id;
+
+    const buyRes = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'buy', ticker: 'VWCE', budget: 1000, idempotencyKey: 'sbx17-buy-1' },
+      },
+      deps,
+    );
+    sbx17_assert.equal(buyRes.status, 200);
+    sbx17_assert.equal((operations.get(firstId) ?? []).length, 2);
+
+    // 2. Otro usuario no puede archivarla
+    const foreignReset = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u2',
+        query: {},
+        body: { action: 'reset', portfolioId: firstId },
+      },
+      deps,
+    );
+    sbx17_assert.equal(foreignReset.status, 404);
+
+    // 3. El dueño reinicia la cartera: pasa a 'archived' y conserva sandbox_portfolios y sandbox_operations
+    const resetRes = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'reset', portfolioId: firstId },
+      },
+      deps,
+    );
+    sbx17_assert.equal(resetRes.status, 200);
+    const resetBody = resetRes.body as sbx17_SandboxResetResponseBody;
+    sbx17_assert.equal(resetBody.ok, true);
+    sbx17_assert.equal(resetBody.archivedPortfolioId, firstId);
+    sbx17_assert.equal(resetBody.portfolio, null);
+    sbx17_assert.deepEqual(resetBody.operations, []);
+    sbx17_assert.equal(resetBody.state, null);
+
+    const archivedRecord = portfolios.get(firstId);
+    sbx17_assert.ok(archivedRecord, 'La fila en sandbox_portfolios debe seguir existiendo');
+    sbx17_assert.equal(archivedRecord.portfolio.status, 'archived');
+    sbx17_assert.equal(
+      (operations.get(firstId) ?? []).length,
+      2,
+      'Las operaciones en sandbox_operations deben conservarse intactas',
+    );
+
+    // 4. Reintento idempotente (con portfolioId y sin portfolioId)
+    const retryWithId = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'reset', portfolioId: firstId },
+      },
+      deps,
+    );
+    sbx17_assert.equal(retryWithId.status, 200);
+    sbx17_assert.equal(
+      (retryWithId.body as sbx17_SandboxResetResponseBody).archivedPortfolioId,
+      firstId,
+    );
+
+    const retryWithoutId = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'reset' },
+      },
+      deps,
+    );
+    sbx17_assert.equal(retryWithoutId.status, 200);
+    sbx17_assert.equal(
+      (retryWithoutId.body as sbx17_SandboxResetResponseBody).archivedPortfolioId,
+      null,
+    );
+
+    // 5. Tras archivar, state devuelve portfolio: null
+    const stateAfter = await sbx17_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-u1',
+        query: { action: 'state' },
+      },
+      deps,
+    );
+    sbx17_assert.equal(stateAfter.status, 200);
+    sbx17_assert.equal((stateAfter.body as sbx17_SandboxStateResponseBody).portfolio, null);
+
+    // 6. Permite dar de alta una nueva cartera activa sin 409 active_portfolio_exists
+    const created2 = await sbx17_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'traderepublic',
+          initialCapital: 12000,
+          monthlyContribution: 400,
+          creationKey: 'sbx17-k2',
+        },
+      },
+      deps,
+    );
+    sbx17_assert.equal(created2.status, 201);
+    const secondId = (created2.body as { portfolio: { id: string } }).portfolio.id;
+    sbx17_assert.notEqual(secondId, firstId);
+    sbx17_assert.equal(portfolios.get(firstId)?.portfolio.status, 'archived');
+    sbx17_assert.equal(portfolios.get(secondId)?.portfolio.status, 'active');
+  });
+});
+
+
 
