@@ -50,7 +50,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-19 | Instantánea de series históricas para la campaña | argon | — | fusionada | — | [#37](https://github.com/aolivari/eftsimulator/pull/37) |
 | SBX-20 | Niveles y puntuación de la campaña | carbon | SBX-08 | fusionada | — | [#49](https://github.com/aolivari/eftsimulator/pull/49) |
 | SBX-21 | API de la máquina del tiempo | helium | SBX-11, SBX-19, SBX-20 | fusionada | — | [#56](https://github.com/aolivari/eftsimulator/pull/56) |
-| SBX-22 | Mapa de niveles | sonet | SBX-21 | pendiente | — | — |
+| SBX-22 | Mapa de niveles | helium | SBX-21 | fusionada | — | [#57](https://github.com/aolivari/eftsimulator/pull/57) |
 | SBX-23 | Pantalla de partida | opus | SBX-14, SBX-18, SBX-22 | pendiente | — | — |
 | SBX-24 | Resultado del nivel | sonet | SBX-23 | pendiente | — | — |
 | SBX-25 | Retos en vivo: definición y evaluación | sonet | SBX-11, SBX-21 | pendiente | — | — |
