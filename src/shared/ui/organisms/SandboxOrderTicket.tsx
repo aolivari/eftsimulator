@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
-import { Badge, Button, Card, FormField } from '..';
+import { Badge, Button, Card, FormField, HelpTooltip } from '..';
 import { NUMBER_LOCALE } from '../../utils';
 
 export type SandboxOrderSide = 'buy' | 'sell';
@@ -24,6 +24,11 @@ export type SandboxOrderPreview =
       ok: false;
       reason: string;
     };
+
+export interface SandboxOrderHelpTip {
+  title: string;
+  description: string;
+}
 
 export interface SandboxOrderTicketProps {
   instrument: SandboxOrderTicketInstrument | null;
@@ -58,6 +63,9 @@ export interface SandboxOrderTicketProps {
   /** Importes rápidos opcionales en compra por importe (EUR). */
   budgetPresets?: readonly number[];
   onSelectBudgetPreset?: (amount: number) => void;
+  /** Ayudas contextuales opcionales para comisión y regla FIFO. */
+  feeHelp?: SandboxOrderHelpTip;
+  fifoHelp?: SandboxOrderHelpTip;
 }
 
 const eurExactFmt = new Intl.NumberFormat(NUMBER_LOCALE, {
@@ -140,6 +148,8 @@ export function SandboxOrderTicket({
   onConfirm,
   budgetPresets,
   onSelectBudgetPreset,
+  feeHelp,
+  fifoHelp,
 }: SandboxOrderTicketProps) {
   if (!instrument) {
     return (
@@ -393,11 +403,23 @@ export function SandboxOrderTicket({
               label={<span className="sr-only">Cantidad de la orden</span>}
               htmlFor="sandbox-order-amount"
               hint={
-                isBuy
-                  ? mode === 'budget'
-                    ? 'Se calculan las participaciones máximas (hasta 4 decimales) sin superar este importe.'
-                    : 'Admite hasta 4 decimales (p. ej. 2,5000).'
-                  : 'Consumo FIFO sobre tus lotes abiertos (hasta 4 decimales).'
+                isBuy ? (
+                  mode === 'budget' ? (
+                    'Se calculan las participaciones máximas (hasta 4 decimales) sin superar este importe.'
+                  ) : (
+                    'Admite hasta 4 decimales (p. ej. 2,5000).'
+                  )
+                ) : (
+                  <span className="inline-flex items-center gap-1 flex-wrap">
+                    <span>Consumo FIFO sobre tus lotes abiertos (hasta 4 decimales).</span>
+                    {fifoHelp && (
+                      <HelpTooltip
+                        title={fifoHelp.title}
+                        description={fifoHelp.description}
+                      />
+                    )}
+                  </span>
+                )
               }
               className="!space-y-1 [&>label]:hidden"
             >
@@ -497,8 +519,16 @@ export function SandboxOrderTicket({
               </div>
 
               <div className="flex items-center justify-between gap-3 px-3.5 py-2">
-                <dt className="text-slate-600">
-                  Comisión del bróker{brokerName ? ` (${brokerName})` : ''}
+                <dt className="flex items-center gap-1.5 text-slate-600">
+                  <span>
+                    Comisión del bróker{brokerName ? ` (${brokerName})` : ''}
+                  </span>
+                  {feeHelp && (
+                    <HelpTooltip
+                      title={feeHelp.title}
+                      description={feeHelp.description}
+                    />
+                  )}
                 </dt>
                 <dd className="num font-medium text-slate-900">
                   {preview?.ok ? formatEurExact(preview.fee) : '—'}

@@ -2,6 +2,7 @@ export { CampanaView } from './components/CampanaView';
 export { CampanaGuestInvite } from './components/CampanaGuestInvite';
 export { CampanaLevelMap } from './components/CampanaLevelMap';
 export { CampanaPlayPanel } from './components/CampanaPlayPanel';
+export { CampanaResultPanel } from './components/CampanaResultPanel';
 export {
   campanaService,
   getCampaignLevels,

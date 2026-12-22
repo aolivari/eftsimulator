@@ -10,8 +10,9 @@ import {
   YAxis,
 } from 'recharts';
 import { AlertCircle, AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
-import { Badge, Button, Card, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Card, HelpTooltip, ViewTemplate } from '../../../shared/ui';
 import { NUMBER_LOCALE, formatCurrency } from '../../../shared/utils';
+import { SANDBOX_HELP } from '../constants/helpTexts';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
 import type {
   SandboxBenchmarkChartProps,
@@ -299,6 +300,7 @@ export function SandboxBenchmarkChart({
             <h3 className="text-base font-semibold text-slate-900">
               Tu cartera frente al plan automático
             </h3>
+            <HelpTooltip {...SANDBOX_HELP.benchmarkPlan} />
             {summary?.hasMissingPrices && <Badge tone="amber">Datos parciales</Badge>}
           </div>
           <p className="mt-0.5 text-sm text-slate-600">
@@ -362,7 +364,10 @@ export function SandboxBenchmarkChart({
               </div>
 
               <div className="rounded-md border border-slate-200 p-3.5">
-                <p className="text-xs text-slate-600">Rentabilidad ponderada (TWR)</p>
+                <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <span>Rentabilidad ponderada (TWR)</span>
+                  <HelpTooltip {...SANDBOX_HELP.twr} />
+                </p>
                 <p
                   className={`num mt-1 text-base font-semibold ${resultToneOnLight(
                     summary.portfolioTwr * 100,
@@ -379,7 +384,10 @@ export function SandboxBenchmarkChart({
               </div>
 
               <div className="rounded-md border border-slate-200 p-3.5">
-                <p className="text-xs text-slate-600">Caída máxima (sobre TWR)</p>
+                <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <span>Caída máxima (sobre TWR)</span>
+                  <HelpTooltip {...SANDBOX_HELP.maxDrawdown} />
+                </p>
                 <p
                   className={`num mt-1 text-base font-semibold ${
                     cleanZero(summary.portfolioMaxDrawdown * 100) === 0

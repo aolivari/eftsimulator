@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   Card,
+  HelpTooltip,
   Input,
   SandboxOrderTicket,
   ViewTemplate,
@@ -16,6 +17,7 @@ import {
 } from '../../../shared/ui';
 import { NUMBER_LOCALE } from '../../../shared/utils';
 import type { AssetClass, DividendPolicy } from '../../../types';
+import { SANDBOX_HELP } from '../constants/helpTexts';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
 import type { SandboxMarketQuote, SandboxPanelProps } from '../types';
 
@@ -506,6 +508,17 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
                 </select>
               </div>
 
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1">
+                  <span>Dividendo y retención (19 %)</span>
+                  <HelpTooltip {...SANDBOX_HELP.dividendWithholding} />
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span>Comisión por orden</span>
+                  <HelpTooltip {...SANDBOX_HELP.orderFee} />
+                </span>
+              </div>
+
               {(snapshot.state.positions.length > 0 || hasFilters) && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {snapshot.state.positions.length > 0 ? (
@@ -657,6 +670,8 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
             }}
             budgetPresets={BUDGET_PRESETS}
             onSelectBudgetPreset={handleSelectBudgetPreset}
+            feeHelp={SANDBOX_HELP.orderFee}
+            fifoHelp={SANDBOX_HELP.fifoAndTaxes}
           />
         </div>
       </div>
