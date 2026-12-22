@@ -22,6 +22,11 @@ import {
 } from '../../src/engine/sandbox/taxes.js';
 import type {
   BuyOperation,
+  CampaignAdvanceResponseBody,
+  CampaignLevelsResponseBody,
+  CampaignOrderResponseBody,
+  CampaignStartResponseBody,
+  CampaignStateResponseBody,
   CorporateSplitEvent,
   EUR,
   IsoDateTime,
@@ -34,6 +39,8 @@ import type {
   SplitWarning,
   TaxEstimate,
 } from '../../src/types/sandbox.js';
+import { handleCampaignRequest } from '../_campaign/timeMachine.js';
+import type { CampaignAction, CampaignSeriesDataset } from '../_campaign/timeMachine.js';
 import { accrueSandboxPortfolioOnOpen } from './accrual.js';
 import type {
   SandboxCorporateEventsProvider,
@@ -47,7 +54,14 @@ const MAX_SANDBOX_EUR: EUR = 100_000_000;
 const MAX_CREATION_KEY_LENGTH = 120;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 200;
 
-export type SandboxAction = 'create' | 'state' | 'get' | 'buy' | 'sell' | 'quote';
+export type SandboxAction =
+  | 'create'
+  | 'state'
+  | 'get'
+  | 'buy'
+  | 'sell'
+  | 'quote'
+  | CampaignAction;
 
 export type SandboxErrorCode =
   | 'method_not_allowed'
@@ -58,6 +72,8 @@ export type SandboxErrorCode =
   | 'invalid_broker'
   | 'invalid_creation_key'
   | 'invalid_idempotency_key'
+  | 'invalid_level'
+  | 'invalid_advance'
   | 'invalid_order'
   | 'invalid_amount'
   | 'invalid_shares'
@@ -68,6 +84,7 @@ export type SandboxErrorCode =
   | 'unknown_ticker'
   | 'invalid_currency'
   | 'price_unavailable'
+  | 'level_locked'
   | 'portfolio_not_found'
   | 'portfolio_not_active'
   | 'active_portfolio_exists'
@@ -176,7 +193,12 @@ export type SandboxApiResponseBody =
   | SandboxStateResponseBody
   | SandboxCreateResponseBody
   | SandboxOrderResponseBody
-  | SandboxQuoteResponseBody;
+  | SandboxQuoteResponseBody
+  | CampaignLevelsResponseBody
+  | CampaignStartResponseBody
+  | CampaignStateResponseBody
+  | CampaignOrderResponseBody
+  | CampaignAdvanceResponseBody;
 
 export interface SandboxHttpResult {
   status: number;
@@ -199,6 +221,8 @@ export interface SandboxServiceDeps {
   now?: () => IsoDateTime;
   /** Hook de devengo al abrir o antes de operar (`accrueSandboxPortfolioOnOpen` por defecto, SBX-11). */
   accrueOnOpen?: AccrueOnOpenHook;
+  /** Dataset histórico inyectable para pruebas deterministas de la máquina del tiempo (SBX-21). */
+  campaignSeries?: CampaignSeriesDataset;
 }
 
 function fail(
@@ -232,7 +256,33 @@ function firstQueryString(val: string | string[] | undefined): string | undefine
   return undefined;
 }
 
-const VALID_ACTIONS = new Set<SandboxAction>(['create', 'state', 'get', 'buy', 'sell', 'quote']);
+const VALID_ACTIONS = new Set<SandboxAction>([
+  'create',
+  'state',
+  'get',
+  'buy',
+  'sell',
+  'quote',
+  'campaign_levels',
+  'campaign_start',
+  'campaign_state',
+  'campaign_buy',
+  'campaign_sell',
+  'campaign_advance',
+]);
+
+const CAMPAIGN_ACTIONS = new Set<CampaignAction>([
+  'campaign_levels',
+  'campaign_start',
+  'campaign_state',
+  'campaign_buy',
+  'campaign_sell',
+  'campaign_advance',
+]);
+
+function isCampaignAction(action: SandboxAction): action is CampaignAction {
+  return CAMPAIGN_ACTIONS.has(action as CampaignAction);
+}
 
 function resolveAction(
   query: Record<string, string | string[] | undefined>,
@@ -584,7 +634,12 @@ export async function handleSandboxRequest(
   if (!('action' in actionRes)) return actionRes;
   const { action } = actionRes;
 
-  const isReadAction = action === 'state' || action === 'get' || action === 'quote';
+  const isReadAction =
+    action === 'state' ||
+    action === 'get' ||
+    action === 'quote' ||
+    action === 'campaign_levels' ||
+    action === 'campaign_state';
   if (method === 'GET' && !isReadAction) {
     return fail(405, 'method_not_allowed', `La acción ${action} requiere el método POST.`, { Allow: 'POST' });
   }
@@ -604,6 +659,18 @@ export async function handleSandboxRequest(
   const accrueOnOpen = deps.accrueOnOpen ?? defaultAccrueOnOpen;
 
   try {
+    // ─── Acciones de la máquina del tiempo / campaña histórica (SBX-21) ────────
+    if (isCampaignAction(action)) {
+      return await handleCampaignRequest({
+        action,
+        userId,
+        query: req.query,
+        payload,
+        store: deps.store,
+        nowIso,
+        seriesDataset: deps.campaignSeries,
+      });
+    }
     // ─── Acción: quote (preconsulta de precio validado en EUR para el catálogo) ───
     if (action === 'quote') {
       const rawTickers =

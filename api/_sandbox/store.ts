@@ -7,10 +7,13 @@
 //  - Todas las lecturas filtran explícitamente por `user_id` además del chequeo en las RPC.
 import { createClient } from '@supabase/supabase-js';
 import type {
+  CampaignScoreResult,
+  CampaignStars,
   EUR,
   IsoDateTime,
   LedgerOperation,
   PortfolioMode,
+  PortfolioStatus,
   SandboxPortfolio,
 } from '../../src/types/sandbox.js';
 import {
@@ -49,11 +52,23 @@ export interface PortfolioRecord {
   creationKey: string;
 }
 
+export interface UpdatePortfolioInput {
+  userId: string;
+  portfolioId: string;
+  simulatedMonth?: number | null;
+  status?: PortfolioStatus;
+  stars?: CampaignStars | null;
+  scoreSummary?: CampaignScoreResult | null;
+  finishedAt?: IsoDateTime | null;
+}
+
 export interface SandboxStore {
   /** Valida el token Bearer contra Supabase Auth y devuelve el `userId` autenticado, o `null`. */
   verifyAccessToken(token: string): Promise<{ userId: string } | null>;
   /** Busca la cartera activa del usuario para el modo dado (p. ej. `sandbox`). */
   findActivePortfolio(userId: string, mode: PortfolioMode): Promise<PortfolioRecord | null>;
+  /** Lista todas las carteras del usuario para un modo (p. ej. `campaign_history`), más recientes primero. */
+  listPortfolios?(userId: string, mode: PortfolioMode): Promise<PortfolioRecord[]>;
   /** Busca una cartera del usuario por su `id`. */
   findPortfolioById(userId: string, portfolioId: string): Promise<PortfolioRecord | null>;
   /** Busca una cartera del usuario por su `creationKey` (idempotencia del alta). */
@@ -64,6 +79,8 @@ export interface SandboxStore {
   createPortfolio(input: CreatePortfolioRpcInput): Promise<CreatePortfolioRpcResult>;
   /** Invoca la RPC `sandbox_append_operations` con rol de servicio y bloqueo `FOR UPDATE`. */
   appendOperations(input: AppendOperationsRpcInput): Promise<AppendOperationsRpcResult>;
+  /** Actualiza campos de progreso o cierre de una cartera (`simulated_month`, `status`, `stars`, `score_summary`, `finished_at`). */
+  updatePortfolio?(input: UpdatePortfolioInput): Promise<PortfolioRecord | null>;
 }
 
 export interface SupabaseSandboxEnv {
@@ -72,7 +89,7 @@ export interface SupabaseSandboxEnv {
 }
 
 const PORTFOLIO_COLUMNS =
-  'id, user_id, mode, broker_id, initial_capital, monthly_contribution, level, simulated_month, status, creation_key, created_at, updated_at';
+  'id, user_id, mode, broker_id, initial_capital, monthly_contribution, level, simulated_month, status, stars, score_summary, finished_at, creation_key, created_at, updated_at';
 
 const OPERATION_COLUMNS =
   'id, portfolio_id, user_id, type, executed_at, idempotency_key, ticker, shares, price, amount, fee, withholding, net_amount, ex_date, created_at';
@@ -111,6 +128,20 @@ export function createSupabaseSandboxStore(env: SupabaseSandboxEnv): SandboxStor
       }
       const row = (data as SandboxPortfolioRow[] | null)?.[0];
       return row ? mapPortfolioRow(row) : null;
+    },
+
+    async listPortfolios(userId: string, mode: PortfolioMode): Promise<PortfolioRecord[]> {
+      const { data, error } = await admin
+        .from('sandbox_portfolios')
+        .select(PORTFOLIO_COLUMNS)
+        .eq('user_id', userId)
+        .eq('mode', mode)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        throw new Error(`No se pudieron listar las carteras del usuario: ${error.message}`);
+      }
+      return ((data ?? []) as SandboxPortfolioRow[]).map(mapPortfolioRow);
     },
 
     async findPortfolioById(userId: string, portfolioId: string): Promise<PortfolioRecord | null> {
@@ -188,6 +219,32 @@ export function createSupabaseSandboxStore(env: SupabaseSandboxEnv): SandboxStor
         throw new Error(`Error al registrar la operación en base de datos: ${error?.message ?? 'respuesta vacía'}`);
       }
       return data as AppendOperationsRpcResult;
+    },
+
+    async updatePortfolio(input: UpdatePortfolioInput): Promise<PortfolioRecord | null> {
+      const patch: Record<string, unknown> = {};
+      if (input.simulatedMonth !== undefined) patch.simulated_month = input.simulatedMonth;
+      if (input.status !== undefined) patch.status = input.status;
+      if (input.stars !== undefined) patch.stars = input.stars;
+      if (input.scoreSummary !== undefined) patch.score_summary = input.scoreSummary;
+      if (input.finishedAt !== undefined) patch.finished_at = input.finishedAt;
+
+      if (Object.keys(patch).length === 0) {
+        return this.findPortfolioById(input.userId, input.portfolioId);
+      }
+
+      const { data, error } = await admin
+        .from('sandbox_portfolios')
+        .update(patch)
+        .eq('user_id', input.userId)
+        .eq('id', input.portfolioId)
+        .select(PORTFOLIO_COLUMNS)
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(`No se pudo actualizar la cartera: ${error.message}`);
+      }
+      return data ? mapPortfolioRow(data as SandboxPortfolioRow) : null;
     },
   };
 }

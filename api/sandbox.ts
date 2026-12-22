@@ -143,5 +143,10 @@ export function createSandboxHandler(depsFactory: () => SandboxServiceDeps = res
  * - `buy` (POST): ejecuta compra al precio actual de Yahoo Finance en EUR con comisión del bróker.
  * - `sell` (POST): ejecuta venta parcial o total al precio actual de Yahoo Finance en EUR con comisión del bróker.
  * - `quote` (GET o POST): consulta cotizaciones verificadas en EUR para tickers del catálogo cerrado.
+ * - `campaign_levels` (GET o POST): lista los 5 niveles de la campaña con progreso y partida activa.
+ * - `campaign_start` (POST): inicia una nueva partida de la máquina del tiempo (10.000 € + 300 €/mes).
+ * - `campaign_state` (GET o POST): devuelve la instantánea de la partida (oculta futuro y fechas si sigue activa).
+ * - `campaign_buy` / `campaign_sell` (POST): compra o venta en el mes simulado con precios base 100.
+ * - `campaign_advance` (POST): avanza 1 o 3 meses (aportación de 300 € y custodia trimestral) o finaliza en el último mes.
  */
 export default createSandboxHandler();
