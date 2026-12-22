@@ -378,6 +378,17 @@ export interface CampaignHistoryLevelDefinition extends CampaignLevelPublicMeta 
   reveal: CampaignLevelRevealMeta;
 }
 
+/** Definición de un reto en vivo de campaña (`live_2w`, `live_1m`, `live_3m`). */
+export interface CampaignLiveChallengeDefinition extends CampaignLevelPublicMeta {
+  id: CampaignLiveChallengeId;
+  kind: 'live';
+  durationMonths: null;
+  /** Duración del reto en días naturales (14, 30 o 90). */
+  durationDays: number;
+  /** Mínimo de clases de activo distintas al cierre, si aplica (3 en `live_2w`). */
+  minAssetClasses?: number;
+}
+
 /** Desglose de criterios individuales evaluados al puntuar un nivel o reto. */
 export interface CampaignScoreCriteria {
   /** El jugador completó todos los meses o llegó a la fecha de cierre del reto. */
@@ -386,6 +397,16 @@ export interface CampaignScoreCriteria {
   withinDrawdownLimit: boolean;
   /** El valor final de la cartera igualó o superó al del plan automático (exige haber terminado). */
   beatBenchmark: boolean;
+  /** Cumplió el mínimo de clases de activo distintas al cierre (presente solo cuando el reto lo exige). */
+  diversificationMet?: boolean;
+}
+
+/** Detalle de la condición de diversificación por clases de activo al cierre del reto (SBX-25). */
+export interface CampaignScoreDiversification {
+  requiredAssetClasses: number;
+  actualAssetClasses: number;
+  assetClasses: AssetClass[];
+  met: boolean;
 }
 
 /** Entrada pura para evaluar las estrellas de un nivel histórico o reto en vivo. */
@@ -400,16 +421,22 @@ export interface CampaignScoreInput {
   userMaxDrawdown: number;
   /** Límite de caída máxima del nivel o reto (fracción positiva: 0.30 = 30 %). */
   maxDrawdownLimit: number;
+  /** Mínimo de clases de activo distintas exigidas al cierre (p. ej. `3` en `live_2w`). */
+  minAssetClasses?: number;
+  /** Número de clases de activo distintas en cartera al cierre (cuando aplica `minAssetClasses`). */
+  actualAssetClasses?: number;
+  /** Lista de clases de activo distintas mantenidas al cierre (cuando aplica `minAssetClasses`). */
+  heldAssetClasses?: readonly AssetClass[];
 }
 
 /**
  * Resultado de puntuar una partida de campaña.
  *
  * Regla de estrellas (progresiva/acumulativa, idéntica en historia y retos en vivo):
- *  - `0`: partida no terminada (`!completed`).
- *  - `1`: partida terminada (`completed`), pero `userMaxDrawdown > maxDrawdownLimit`.
- *  - `2`: partida terminada y `userMaxDrawdown <= maxDrawdownLimit`, pero `userFinalValue < benchmarkFinalValue`.
- *  - `3`: partida terminada, `userMaxDrawdown <= maxDrawdownLimit` y `userFinalValue >= benchmarkFinalValue`.
+ *  - `0`: partida no terminada (`!completed`) o no cumple la regla obligatoria de diversificación del reto (`minAssetClasses`).
+ *  - `1`: partida terminada (`completed`) cumpliendo las reglas del reto, pero `userMaxDrawdown > maxDrawdownLimit`.
+ *  - `2`: partida terminada cumpliendo reglas y `userMaxDrawdown <= maxDrawdownLimit`, pero `userFinalValue < benchmarkFinalValue`.
+ *  - `3`: partida terminada cumpliendo reglas, `userMaxDrawdown <= maxDrawdownLimit` y `userFinalValue >= benchmarkFinalValue`.
  *
  * El número de operaciones realizadas no suma ni resta puntos.
  */
@@ -424,6 +451,8 @@ export interface CampaignScoreResult {
   benchmarkFinalValue: EUR;
   /** Diferencia en EUR frente al plan automático (`userFinalValue - benchmarkFinalValue`). */
   excessValue: EUR;
+  /** Detalle de diversificación cuando el reto exige `minAssetClasses` (p. ej. `live_2w`). */
+  diversification?: CampaignScoreDiversification;
 }
 
 /** Resumen mínimo de un intento de campaña para calcular mejores puntuaciones y desbloqueos. */
@@ -641,6 +670,162 @@ export interface CampaignOrderResponseBody extends CampaignStateSnapshot {
 export interface CampaignAdvanceResponseBody extends CampaignStateSnapshot {
   ok: true;
   finished: boolean;
+}
+
+// ─── Campaña: API de retos en vivo (SBX-25 / SBX-26) ─────────────────────────
+
+/** Cotización validada en EUR de un ETF del catálogo cerrado. */
+export interface LiveChallengeMarketQuote {
+  ticker: string;
+  yahooSymbol: string;
+  price: EUR;
+  currency: 'EUR';
+  priceAsOf: IsoDateTime;
+  marketState: string;
+  isMarketOpen: boolean;
+  exchange: string | null;
+}
+
+/** Resumen de un reto en vivo actualmente abierto para el usuario. */
+export interface LiveChallengeActiveSummary {
+  portfolioId: string;
+  challengeId: CampaignLiveChallengeId;
+  publicTitle: string;
+  brokerId: string;
+  startedAt: IsoDateTime;
+  endsAt: IsoDateTime;
+  /** Días naturales restantes (0 si `now >= endsAt`, redondeado hacia arriba mientras quede tiempo). */
+  daysRemaining: number;
+  remainingMs: number;
+  hasEnded: boolean;
+  createdAt: IsoDateTime;
+}
+
+/** Resumen de un reto en vivo ya finalizado y evaluado. */
+export interface LiveChallengeFinishedSummary {
+  portfolioId: string;
+  challengeId: CampaignLiveChallengeId;
+  publicTitle: string;
+  brokerId: string;
+  startedAt: IsoDateTime;
+  endsAt: IsoDateTime;
+  finishedAt: IsoDateTime;
+  stars: CampaignStars;
+  scoreSummary: CampaignScoreResult | null;
+}
+
+/** Estado agregado de uno de los 3 tipos de reto en vivo (`live_2w`, `live_1m`, `live_3m`). */
+export interface LiveChallengeSummary {
+  challenge: CampaignLevelPublicMeta;
+  bestStars: CampaignStars;
+  completedCount: number;
+  activeAttempt: LiveChallengeActiveSummary | null;
+}
+
+/** Progreso actual de diversificación por clases de activo en un reto en vivo. */
+export interface LiveChallengeDiversificationProgress {
+  requiredAssetClasses: number | null;
+  heldAssetClasses: AssetClass[];
+  heldCount: number;
+  met: boolean;
+}
+
+/** Punto diario de la serie comparada al cerrar un reto en vivo (`startedAt..endsAt`). */
+export interface LiveChallengeComparisonPoint {
+  /** Día natural UTC (`YYYY-MM-DD`). */
+  date: string;
+  userValue: EUR;
+  benchmarkValue: EUR;
+  totalDeposited: EUR;
+}
+
+/** Resultado completo de un reto en vivo al alcanzar `endsAt`, congelado con cierres `<= endsAt`. */
+export interface LiveChallengeFinishedResult {
+  score: CampaignScoreResult;
+  benchmarkTicker: 'VWCE';
+  benchmarkMetrics: {
+    totalReturn: number;
+    maxDrawdown: number;
+    fees: EUR;
+    custody: EUR;
+    finalValue: EUR;
+  };
+  userMetrics: {
+    totalReturn: number;
+    maxDrawdown: number;
+    fees: EUR;
+    custody: EUR;
+    estimatedTaxes: EUR;
+    finalValue: EUR;
+    netValue: EUR;
+  };
+  comparisonSeries: LiveChallengeComparisonPoint[];
+  hasMissingPrices: boolean;
+  finishedAt: IsoDateTime;
+}
+
+/** Instantánea completa de un reto en vivo (activo, finalizado o archivado). */
+export interface LiveChallengeStateSnapshot {
+  portfolio: SandboxPortfolio;
+  challenge: CampaignLevelPublicMeta;
+  startedAt: IsoDateTime;
+  endsAt: IsoDateTime;
+  daysRemaining: number;
+  remainingMs: number;
+  hasEnded: boolean;
+  canTrade: boolean;
+  diversification: LiveChallengeDiversificationProgress;
+  operations: LedgerOperation[];
+  state: LedgerState;
+  valuation: {
+    positionsValue: EUR;
+    totalValue: EUR;
+    netValue: EUR;
+    missingPrices: string[];
+    quotes: Record<string, LiveChallengeMarketQuote>;
+    quoteErrors: Record<string, string>;
+    splitWarnings: SplitWarning[];
+    asOf: IsoDateTime;
+  };
+  taxes: TaxEstimate;
+  taxNote: string;
+  deferredCustody: EUR;
+  accrualWarnings: string[];
+  /** `null` mientras el reto siga `active` o `archived`; presente solo cuando `status === 'finished'`. */
+  result: LiveChallengeFinishedResult | null;
+}
+
+export interface LiveChallengesResponseBody {
+  ok: true;
+  challenges: LiveChallengeSummary[];
+  activeChallenges: LiveChallengeActiveSummary[];
+  recentFinished: LiveChallengeFinishedSummary[];
+  bestStars: Partial<Record<CampaignLiveChallengeId, CampaignStars>>;
+  totalStars: { earned: number; maxPossible: number };
+}
+
+export interface LiveChallengeStartResponseBody extends LiveChallengeStateSnapshot {
+  ok: true;
+  created: boolean;
+}
+
+export interface LiveChallengeStateResponseBody extends LiveChallengeStateSnapshot {
+  ok: true;
+  /** `true` si esta consulta acaba de evaluar y cerrar el reto al cumplirse `endsAt`. */
+  justFinished: boolean;
+}
+
+export interface LiveChallengeOrderResponseBody extends LiveChallengeStateSnapshot {
+  ok: true;
+  duplicate: boolean;
+  operation: BuyOperation | SellOperation;
+  priceInfo: LiveChallengeMarketQuote;
+}
+
+export interface LiveChallengeAbandonResponseBody {
+  ok: true;
+  archivedPortfolioId: string;
+  portfolio: SandboxPortfolio;
 }
 
 // ─── Devengo al abrir y eventos corporativos (SBX-11) ────────────────────────

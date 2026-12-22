@@ -39,8 +39,14 @@ export function selectTickersForCorporateEvents(
   portfolio: SandboxPortfolio,
   operations: readonly LedgerOperation[],
   now: IsoDateTime,
+  options: { allowCampaignLive?: boolean } = {},
 ): CorporateEventsLookupTarget[] {
-  if (!shouldAccruePortfolio(portfolio)) return [];
+  const isEligible =
+    shouldAccruePortfolio(portfolio) ||
+    (options.allowCampaignLive === true &&
+      portfolio.mode === 'campaign_live' &&
+      portfolio.status === 'active');
+  if (!isEligible) return [];
 
   const derived = deriveLedgerState(operations, { isKnownTicker: isSandboxTicker });
   const openTickers = new Set<string>(

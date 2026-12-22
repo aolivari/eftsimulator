@@ -340,6 +340,11 @@ export interface PlanAccrualInput {
   isKnownTicker?: (ticker: string) => boolean;
   /** Predicado de ETF de distribución (`etf.dividendPolicy === 'dist'` por defecto). */
   isDistributing?: (ticker: string) => boolean;
+  /**
+   * Permite reutilizar `planPortfolioAccrual` en retos en vivo (`mode === 'campaign_live'`)
+   * respetando `shouldAccruePortfolio === false` para el flujo automático de `/api/sandbox`.
+   */
+  allowCampaignLive?: boolean;
 }
 
 export interface AccrualPlanResult {
@@ -375,6 +380,7 @@ export function planPortfolioAccrual(input: PlanAccrualInput): AccrualPlanResult
     initialWarnings = [],
     isKnownTicker = isSandboxTicker,
     isDistributing = defaultIsDistributing,
+    allowCampaignLive = false,
   } = input;
 
   const applyOpts: ApplyOptions = { isKnownTicker };
@@ -389,7 +395,11 @@ export function planPortfolioAccrual(input: PlanAccrualInput): AccrualPlanResult
 
   const warnings: string[] = [...initialWarnings];
 
-  if (!shouldAccruePortfolio(portfolio)) {
+  const isEligible =
+    shouldAccruePortfolio(portfolio) ||
+    (allowCampaignLive && portfolio.mode === 'campaign_live' && portfolio.status === 'active');
+
+  if (!isEligible) {
     return {
       newOperations: [],
       allOperations: [...existingOperations],

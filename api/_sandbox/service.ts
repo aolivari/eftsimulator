@@ -32,6 +32,11 @@ import type {
   IsoDateTime,
   LedgerOperation,
   LedgerState,
+  LiveChallengeAbandonResponseBody,
+  LiveChallengeOrderResponseBody,
+  LiveChallengeStartResponseBody,
+  LiveChallengeStateResponseBody,
+  LiveChallengesResponseBody,
   Position,
   SandboxComparisonPoint,
   SandboxComparisonSummary,
@@ -41,6 +46,8 @@ import type {
   SplitWarning,
   TaxEstimate,
 } from '../../src/types/sandbox.js';
+import { handleLiveChallengeRequest } from '../_campaign/liveChallenges.js';
+import type { LiveChallengeAction } from '../_campaign/liveChallenges.js';
 import { handleCampaignRequest } from '../_campaign/timeMachine.js';
 import type { CampaignAction, CampaignSeriesDataset } from '../_campaign/timeMachine.js';
 import { accrueSandboxPortfolioOnOpen } from './accrual.js';
@@ -72,7 +79,8 @@ export type SandboxAction =
   | 'history'
   | 'reset'
   | 'archive'
-  | CampaignAction;
+  | CampaignAction
+  | LiveChallengeAction;
 
 export type SandboxErrorCode =
   | 'method_not_allowed'
@@ -99,6 +107,8 @@ export type SandboxErrorCode =
   | 'portfolio_not_found'
   | 'portfolio_not_active'
   | 'active_portfolio_exists'
+  | 'active_challenge_exists'
+  | 'challenge_finished'
   | 'duplicate'
   | 'corrupted_ledger'
   | 'internal_error';
@@ -223,7 +233,12 @@ export type SandboxApiResponseBody =
   | CampaignStartResponseBody
   | CampaignStateResponseBody
   | CampaignOrderResponseBody
-  | CampaignAdvanceResponseBody;
+  | CampaignAdvanceResponseBody
+  | LiveChallengesResponseBody
+  | LiveChallengeStartResponseBody
+  | LiveChallengeStateResponseBody
+  | LiveChallengeOrderResponseBody
+  | LiveChallengeAbandonResponseBody;
 
 export interface SandboxHttpResult {
   status: number;
@@ -300,6 +315,13 @@ const VALID_ACTIONS = new Set<SandboxAction>([
   'campaign_buy',
   'campaign_sell',
   'campaign_advance',
+  'live_challenges',
+  'live_start',
+  'live_state',
+  'live_buy',
+  'live_sell',
+  'live_abandon',
+  'live_archive',
 ]);
 
 const CAMPAIGN_ACTIONS = new Set<CampaignAction>([
@@ -311,8 +333,22 @@ const CAMPAIGN_ACTIONS = new Set<CampaignAction>([
   'campaign_advance',
 ]);
 
+const LIVE_CHALLENGE_ACTIONS = new Set<LiveChallengeAction>([
+  'live_challenges',
+  'live_start',
+  'live_state',
+  'live_buy',
+  'live_sell',
+  'live_abandon',
+  'live_archive',
+]);
+
 function isCampaignAction(action: SandboxAction): action is CampaignAction {
   return CAMPAIGN_ACTIONS.has(action as CampaignAction);
+}
+
+function isLiveChallengeAction(action: SandboxAction): action is LiveChallengeAction {
+  return LIVE_CHALLENGE_ACTIONS.has(action as LiveChallengeAction);
 }
 
 function resolveAction(
@@ -672,7 +708,9 @@ export async function handleSandboxRequest(
     action === 'comparison' ||
     action === 'history' ||
     action === 'campaign_levels' ||
-    action === 'campaign_state';
+    action === 'campaign_state' ||
+    action === 'live_challenges' ||
+    action === 'live_state';
   if (method === 'GET' && !isReadAction) {
     return fail(405, 'method_not_allowed', `La acción ${action} requiere el método POST.`, { Allow: 'POST' });
   }
@@ -702,6 +740,20 @@ export async function handleSandboxRequest(
         store: deps.store,
         nowIso,
         seriesDataset: deps.campaignSeries,
+      });
+    }
+    // ─── Acciones de los retos en vivo de campaña (SBX-25) ────────────────────
+    if (isLiveChallengeAction(action)) {
+      return await handleLiveChallengeRequest({
+        action,
+        userId,
+        query: req.query,
+        payload,
+        store: deps.store,
+        quotes: deps.quotes,
+        events: deps.events,
+        history: deps.history,
+        nowIso,
       });
     }
     // ─── Acción: quote (preconsulta de precio validado en EUR para el catálogo) ───

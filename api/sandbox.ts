@@ -152,5 +152,10 @@ export function createSandboxHandler(depsFactory: () => SandboxServiceDeps = res
  * - `campaign_state` (GET o POST): devuelve la instantánea de la partida (oculta futuro y fechas si sigue activa).
  * - `campaign_buy` / `campaign_sell` (POST): compra o venta en el mes simulado con precios base 100.
  * - `campaign_advance` (POST): avanza 1 o 3 meses (aportación de 300 € y custodia trimestral) o finaliza en el último mes.
+ * - `live_challenges` (GET o POST): lista los 3 retos en vivo (`live_2w`, `live_1m`, `live_3m`), retos activos con días restantes y mejores estrellas.
+ * - `live_start` (POST): inicia un reto en vivo con 10.000 € iniciales (`monthlyContribution = 0`), máximo uno activo por tipo.
+ * - `live_state` (GET o POST): estado actual en vivo o evaluación automática congelada en `endsAt` si ya venció el plazo.
+ * - `live_buy` / `live_sell` (POST): opera ETFs de `SANDBOX_CATALOG` en EUR mientras `now < endsAt` (`409 challenge_finished` tras el fin).
+ * - `live_abandon` / `live_archive` (POST): archiva un reto en vivo activo.
  */
 export default createSandboxHandler();
