@@ -4,27 +4,40 @@ import type {
   CampaignFinishedResult,
   CampaignHistoryLevelId,
   CampaignLevelsResponseBody,
+  CampaignLiveChallengeId,
   CampaignStateSnapshot,
   EUR,
+  LiveChallengeMarketQuote,
   Shares,
 } from '../../types';
 
-/** Pestañas internas del área de campaña (SBX-22 máquina del tiempo + hueco SBX-26 retos en vivo). */
+/** Pestañas internas del área de campaña (SBX-22 máquina del tiempo + SBX-26 retos en vivo). */
 export type CampaignTabMode = 'history' | 'live';
 
 /** Pantallas internas de la máquina del tiempo dentro de CampanaView. */
 export type CampaignViewScreen = 'map' | 'play' | 'result';
 
-/** Acciones HTTP de la máquina del tiempo en `/api/sandbox`. */
+/** Pantallas internas de los retos en vivo dentro de CampanaLivePanel (SBX-26). */
+export type LiveChallengeViewScreen = 'list' | 'active' | 'finished';
+
+/** Acciones HTTP de campaña y retos en vivo en `/api/sandbox`. */
 export type CampaignAction =
   | 'campaign_levels'
   | 'campaign_start'
   | 'campaign_state'
   | 'campaign_buy'
   | 'campaign_sell'
-  | 'campaign_advance';
+  | 'campaign_advance'
+  | 'live_challenges'
+  | 'live_start'
+  | 'live_state'
+  | 'live_buy'
+  | 'live_sell'
+  | 'live_abandon'
+  | 'live_archive'
+  | 'quote';
 
-/** Códigos de error devueltos por `/api/sandbox` para acciones de campaña (SBX-21). */
+/** Códigos de error devueltos por `/api/sandbox` para campaña y retos en vivo (SBX-21 / SBX-25). */
 export type CampaignErrorCode =
   | 'method_not_allowed'
   | 'server_misconfigured'
@@ -44,9 +57,13 @@ export type CampaignErrorCode =
   | 'insufficient_cash'
   | 'insufficient_shares'
   | 'unknown_ticker'
+  | 'invalid_currency'
+  | 'price_unavailable'
   | 'level_locked'
   | 'portfolio_not_found'
   | 'portfolio_not_active'
+  | 'active_challenge_exists'
+  | 'challenge_finished'
   | 'duplicate'
   | 'corrupted_ledger'
   | 'internal_error';
@@ -80,6 +97,26 @@ export interface AdvanceCampaignMonthInput {
   portfolioId: string;
   months?: 1 | 3;
   finish?: boolean;
+}
+
+export interface StartLiveChallengeInput {
+  challengeId: CampaignLiveChallengeId | string;
+  brokerId?: string;
+  creationKey: string;
+}
+
+export interface LiveChallengeOrderInput {
+  portfolioId: string;
+  ticker: string;
+  shares?: Shares;
+  budget?: EUR;
+  sellAll?: boolean;
+  idempotencyKey: string;
+}
+
+export interface LiveChallengeQuoteResponseBody {
+  ok: true;
+  quotes: Record<string, LiveChallengeMarketQuote>;
 }
 
 export interface CampanaGuestInviteProps {
