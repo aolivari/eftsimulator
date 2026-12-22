@@ -224,6 +224,10 @@ export interface TabsBottomBarItem {
   value: string;
   label: string;
   icon: React.ReactNode;
+  /** Valores de pestaña adicionales que mantienen activo este elemento (p. ej. un menú "Más"). */
+  matchValues?: string[];
+  /** Acción personalizada al pulsar (p. ej. abrir un menú en lugar de cambiar directamente de pestaña). */
+  onSelect?: () => void;
 }
 
 /**
@@ -232,7 +236,9 @@ export interface TabsBottomBarItem {
  */
 function BottomBar({ items, className = '' }: { items: TabsBottomBarItem[]; className?: string }) {
   const ctx = useContext(TabsContext);
-  const index = Math.max(0, items.findIndex((i) => i.value === ctx?.value));
+  const isItemActive = (item: TabsBottomBarItem) =>
+    item.value === ctx?.value || Boolean(item.matchValues?.includes(ctx?.value ?? ''));
+  const index = Math.max(0, items.findIndex(isItemActive));
 
   return (
     <nav
@@ -260,16 +266,16 @@ function BottomBar({ items, className = '' }: { items: TabsBottomBarItem[]; clas
 
           <div role="tablist" className="relative flex" onKeyDown={(e) => handleTabKeys(e, ctx?.onValueChange)}>
           {items.map((item) => {
-            const active = item.value === ctx?.value;
+            const active = isItemActive(item);
             return (
               <button
                 key={item.value}
                 type="button"
                 role="tab"
-                data-value={item.value}
+                data-value={item.onSelect ? undefined : item.value}
                 aria-selected={active}
                 tabIndex={active ? 0 : -1}
-                onClick={() => ctx?.onValueChange(item.value)}
+                onClick={() => (item.onSelect ? item.onSelect() : ctx?.onValueChange(item.value))}
                 className="flex min-w-0 flex-1 cursor-pointer flex-col items-center gap-1 pb-2 pt-3"
               >
                 <span

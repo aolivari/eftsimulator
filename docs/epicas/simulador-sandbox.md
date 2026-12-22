@@ -46,7 +46,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-15 | Historial de operaciones | hydrogen | SBX-12 | fusionada | — | [#53](https://github.com/aolivari/eftsimulator/pull/53) |
 | SBX-16 | Gráfica: tu cartera frente al plan automático | sonet | SBX-07, SBX-11, SBX-13 | pendiente | — | — |
 | SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
-| SBX-18 | El sandbox pasa a ser la portada | opus | SBX-13, SBX-14 | pendiente | — | — |
+| SBX-18 | El sandbox pasa a ser la portada | helium | SBX-13, SBX-14 | fusionada | — | [#55](https://github.com/aolivari/eftsimulator/pull/55) |
 | SBX-19 | Instantánea de series históricas para la campaña | argon | — | fusionada | — | [#37](https://github.com/aolivari/eftsimulator/pull/37) |
 | SBX-20 | Niveles y puntuación de la campaña | carbon | SBX-08 | fusionada | — | [#49](https://github.com/aolivari/eftsimulator/pull/49) |
 | SBX-21 | API de la máquina del tiempo | opus | SBX-11, SBX-19, SBX-20 | pendiente | — | — |
@@ -593,6 +593,14 @@ Completar cuando una historia fija una decisión que otra necesita.
   - `campaign_buy` / `campaign_sell` (`POST`): `{ action: 'campaign_buy' | 'campaign_sell', portfolioId, ticker | assetClass, shares?, budget?, sellAll?, idempotencyKey }`. Precio base 100 fijado por el servidor en `simulatedMonth`, comisiones con `quoteBrokerBuy`/`quoteBrokerSell`, idempotencia y rechazo `409 portfolio_not_active` si `status !== 'active'`.
   - `campaign_advance` (`POST`): `{ action: 'campaign_advance', portfolioId, months?: 1 | 3, finish?: boolean }`. Prohibido retroceder (`400 invalid_advance`). Añade ingresos de `300 €` (`campaign-deposit:m<m>`) y custodia trimestral cada trimestre cerrado (`limitCustodyToCash`). Al llegar a `totalMonths` y recibir `finish: true` (o intentar avanzar desde `totalMonths`), cierra la partida (`status = 'finished'`), compara contra el plan automático en `CMP_GLOBAL_EQUITY` (mismo bróker, mismos ingresos, base 100), evalúa `1..3` estrellas (`scoreCampaignPortfolio`), persiste `stars`/`score_summary`/`finished_at` y devuelve `result` con `reveal`, `comparisonSeries` y `tradeFacts` (hechos objetivos sin juicios ni recomendaciones para SBX-24).
 
+### SBX-18 · Navegación principal y portada (`src/app/ETFSimulator.tsx`)
+- **Portada por defecto y orden de pestañas (`TabId`)**: `ETFSimulator` arranca con `activeTab = 'sandbox'` (`'sandbox' | 'campana' | 'overview' | 'allocation' | 'cycles' | 'annual' | 'brokers' | 'news' | 'cases'`). Conserva las 7 vistas de la calculadora sin registro y mantiene operativo `AccountBar` (al cargar un plan guardado desde `'sandbox'` o `'campana'`, cambia a `'overview'`).
+- **IDs de pestaña para SBX-22 / SBX-23 / SBX-26**:
+  - `sandbox`: monta `<SandboxView onOpenAuth={() => setAuthModalOpen(true)} />` y, sin sesión, ofrece un acceso directo de 1 clic (`Abrir calculadora sin registro` → `'overview'`).
+  - `campana`: monta `<CampanaPlaceholderPanel />` dentro de `<Tabs.Panel value="campana">` con `ViewTemplate`; **SBX-22** sustituye ese panel en una sola línea por `<CampanaView />` (y **SBX-23 / SBX-26** operan dentro de esa vista sin cambiar el `TabId`).
+- **Navegación móvil (`Tabs.BottomBar` en `src/shared/ui/compound/Tabs.tsx`)**: admite `matchValues` y `onSelect` en `TabsBottomBarItem`; en móvil muestra 5 elementos (`Sandbox`, `Campaña`, `Resumen`, `Cartera`, `Más`) sin solapamiento a `375 px`, y `Más` despliega el menú con las 5 herramientas restantes (`annual`, `cycles`, `brokers`, `news`, `cases`).
+
+
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
@@ -603,11 +611,19 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `supabase/schema.sql`, `src/types/sandbox.ts`, `src/engine/sandbox/scoring.ts`, `api/_sandbox/mappers.ts`, `api/_sandbox/store.ts`, `api/_campaign/timeMachine.ts` (nuevo), `api/_sandbox/service.ts`, `api/sandbox.ts`, `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
+### 2026-12-21 · SBX-18 · helium · en revisión
+- Hecho: reordenada la navegación de `src/app/ETFSimulator.tsx` para poner `sandbox` como portada por defecto (`<SandboxView />`) y `campana` (`CampanaPlaceholderPanel` educativo con `ViewTemplate`, listo para sustituirse por `<CampanaView />` en SBX-22) delante de todas las herramientas de la calculadora (`overview`, `allocation`, `annual`, `cycles`, `brokers`, `news`, `cases`). Añadido acceso de 1 clic `Abrir calculadora sin registro` en `sandbox` cuando no hay sesión, transición a `overview` al cargar un plan guardado desde `sandbox`/`campana`, y soporte en `Tabs.BottomBar` (`matchValues` y `onSelect`) para ofrecer 5 botones en barra inferior móvil + menú `Más` sin solapamientos a `375 px`. Subtítulos con "simulador con precios de mercado" y dinero ficticio, sin "trading real".
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-18". Los identificadores de pestaña en `ETFSimulator.tsx` quedan fijados como `'sandbox'` y `'campana'` para SBX-22, SBX-23 y SBX-26.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `src/shared/ui/compound/Tabs.tsx`, `src/app/ETFSimulator.tsx`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+
 ### 2026-12-21 · SBX-11 · carbon · en revisión
 - Hecho: motor puro de devengo cronológico y detección/valoración de splits en `src/engine/sandbox/accrual.ts` (`planPortfolioAccrual`, `detectPositionSplits`, `valuePositionsWithSplits`, `closedQuartersBetween`, `quarterClosingIso`, `custodyIdempotencyKey`, `shouldAccruePortfolio`); tipos `CorporateSplitEvent` y `SplitWarning` en `src/types/sandbox.ts`; proveedor Yahoo de eventos corporativos en EUR (`createYahooCorporateEventsProvider`, `validateYahooCorporateEvents` con `yahooFinance.chart(..., { events: 'div,splits' })`) en `api/_sandbox/quotes.ts`; orquestador atómico `accrueSandboxPortfolioOnOpen` en `api/_sandbox/accrual.ts` conectado por defecto en `api/_sandbox/service.ts` (`state`/`get`, `buy`/`sell` y reintentos de `create`) y `api/sandbox.ts`; 5 tests integrales nuevos en `scripts/sandbox/sandbox.test.ts` (176/176 en verde).
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-11". Los dividendos se fechan en `exDate` (`executedAt = exDate`) para evitar rechazos si se vende entre ex y pago; la custodia cierra en `YYYY-MM-DDT23:59:59.999Z` (`custody:YYYY-QN`) y expone el aplazado pendiente en `accrual.deferredCustody`. Ante splits sobre lotes abiertos, el libro inmutable conserva `recordedShares`, la valoración usa `adjustedShares` (`valuePositionsWithSplits`) y la respuesta expone `splitWarnings` en `accrual` y `valuation` para que SBX-13 muestre el aviso junto a la posición.
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/types/sandbox.ts`, `src/engine/sandbox/accrual.ts` (nuevo), `api/_sandbox/quotes.ts`, `api/_sandbox/accrual.ts` (nuevo), `api/_sandbox/service.ts`, `api/sandbox.ts`, `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
 
 ### 2026-12-21 · SBX-15 · hydrogen · en revisión
 - Hecho: creado `src/features/sandbox/components/SandboxHistoryPanel.tsx` (orden descendente con desempate inverso de inserción, filtros por tipo, detalle operativo a 4 decimales en compras/ventas y retención del 19 % en dividendos, importes/comisiones con `.num` y `formatCurrency`, ceros en `text-slate-500`, estados vacíos y vista móvil a 375 px + tabla de escritorio), conectado por defecto en `SandboxView.tsx` y reexportado en `src/features/sandbox/index.ts`. Añadido parámetro opcional `digits = 0` a `formatCurrency` en `src/shared/utils/index.ts`.
