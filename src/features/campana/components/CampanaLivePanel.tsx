@@ -562,7 +562,7 @@ function LiveChallengesListView({
                 Retos en vivo (esta pestaña)
               </p>
               <p className="text-xs text-slate-700 leading-relaxed">
-                Precios actuales de mercado en EUR sobre ETFs reales (si el mercado está cerrado se aplica el último cierre). Capital único de{' '}
+                Precios actuales de mercado en EUR sobre ETFs reales (fuente pública no oficial Yahoo Finance, con posible retraso; si el mercado está cerrado se aplica el último cierre). Capital único de{' '}
                 <span className="num font-semibold text-slate-900">10.000 €</span> sin aportaciones mensuales y plazo en días naturales en tiempo real.
               </p>
             </div>
@@ -2103,8 +2103,18 @@ function LiveChallengeActiveView({
             onSelectBudgetPreset={handleSelectBudgetPreset}
             feeHelp={CAMPANA_HELP.orderFee}
             fifoHelp={CAMPANA_HELP.fifoAndTaxes}
+            disclaimer="Simulación con dinero ficticio, sin ejecución de órdenes reales en mercado. Precio de fuente pública no oficial (Yahoo Finance), con posible retraso o último cierre."
           />
         </div>
+      </div>
+
+      {/* Nota fiscal educativa */}
+      <div
+        role="note"
+        className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600"
+      >
+        <Info className="w-4 h-4 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" />
+        <p className="leading-relaxed">{snapshot.taxNote}</p>
       </div>
 
       {/* Modal de confirmación para abandonar/archivar el reto */}

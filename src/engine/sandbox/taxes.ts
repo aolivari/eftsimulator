@@ -64,8 +64,8 @@ export const TAX_TIME_ZONE = 'Europe/Madrid';
 /** Texto para la interfaz: deja claro que es una estimación simplificada. */
 export const TAX_ESTIMATE_NOTE =
   'Impuestos estimados: cálculo simplificado del IRPF del ahorro (lotes FIFO, escala estatal y autonómica vigente, ' +
-  'compensación de pérdidas solo dentro del mismo año). Es una provisión que resta del valor neto, no del efectivo. ' +
-  'No es una liquidación ni asesoramiento fiscal.';
+  'compensación de pérdidas solo dentro del mismo año). Es una provisión educativa sobre dinero ficticio que resta del valor neto, no del efectivo. ' +
+  'No es una liquidación oficial, no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID).';
 
 // ─── Utilidades ──────────────────────────────────────────────────────────────
 

@@ -23,7 +23,7 @@ import { CampanaResultPanel } from './CampanaResultPanel';
 const DEFAULT_BROKER_ID = 'myinvestor';
 
 const CAMPAIGN_NOTICE =
-  'Simulador educativo con dinero ficticio. En la máquina del tiempo las fechas e instrumentos reales permanecen ocultos hasta cerrar el nivel. No constituye asesoramiento financiero ni supone recomendaciones.';
+  'Simulador educativo con dinero ficticio, sin ejecución de órdenes reales en mercado. En la máquina del tiempo las fechas e instrumentos reales permanecen ocultos hasta cerrar el nivel; en los retos en vivo los precios proceden de fuente pública no oficial (Yahoo Finance) y pueden presentar retraso o corresponder al último cierre cuando el mercado está cerrado. Los impuestos mostrados son una estimación fiscal simplificada que no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID).';
 
 function generateCreationKey(levelId: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -315,7 +315,7 @@ export function CampanaView({
           >
             <Info className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
             <p className="leading-relaxed">
-              <strong className="font-semibold">Simulador educativo: </strong>
+              <strong className="font-semibold">Aviso legal: </strong>
               {CAMPAIGN_NOTICE}
             </p>
           </div>

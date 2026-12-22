@@ -4,6 +4,9 @@ import { Badge, Button, Card, ViewTemplate } from '../../../shared/ui';
 import { AuthModal, useAuth } from '../../cuentas';
 import type { CampanaGuestInviteProps } from '../types';
 
+const CAMPANA_GUEST_NOTICE =
+  'Simulador exclusivamente educativo con dinero ficticio, sin ejecución de órdenes reales en mercado. Los precios en vivo y las series históricas proceden de fuente pública no oficial (Yahoo Finance), pudiendo presentar retraso o usar el último cierre con mercado cerrado. Los impuestos mostrados son una estimación fiscal simplificada que no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID).';
+
 const CAMPAIGN_HIGHLIGHTS = [
   {
     title: 'Máquina del tiempo con fechas ocultas',
@@ -105,9 +108,13 @@ export function CampanaGuestInvite({ onOpenAuth, onOpenCalculator }: CampanaGues
             </div>
           )}
 
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Simulador exclusivamente educativo con dinero ficticio. No constituye asesoramiento financiero ni indica qué activos elegir.
-          </p>
+          <div
+            role="note"
+            className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600"
+          >
+            <Info className="w-4 h-4 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" />
+            <p className="leading-relaxed">{CAMPANA_GUEST_NOTICE}</p>
+          </div>
         </div>
       </ViewTemplate.Section>
 

@@ -66,6 +66,8 @@ export interface SandboxOrderTicketProps {
   /** Ayudas contextuales opcionales para comisión y regla FIFO. */
   feeHelp?: SandboxOrderHelpTip;
   fifoHelp?: SandboxOrderHelpTip;
+  /** Nota legal breve bajo el botón de confirmación de la orden simulada. */
+  disclaimer?: string;
 }
 
 const eurExactFmt = new Intl.NumberFormat(NUMBER_LOCALE, {
@@ -150,6 +152,7 @@ export function SandboxOrderTicket({
   onSelectBudgetPreset,
   feeHelp,
   fifoHelp,
+  disclaimer,
 }: SandboxOrderTicketProps) {
   if (!instrument) {
     return (
@@ -593,6 +596,12 @@ export function SandboxOrderTicket({
                 ? 'Confirmar compra'
                 : 'Confirmar venta'}
           </Button>
+
+          {disclaimer && (
+            <p className="text-xs leading-relaxed text-slate-500">
+              {disclaimer}
+            </p>
+          )}
         </form>
       </Card.Body>
     </Card.Root>
