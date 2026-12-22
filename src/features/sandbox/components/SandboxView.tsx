@@ -22,7 +22,7 @@ import { SandboxResetModal } from './SandboxResetModal';
 
 
 const SANDBOX_NOTICE =
-  'Simulador educativo con dinero ficticio y precios de mercado en euros (con mercado cerrado se usa el último cierre). No constituye asesoramiento financiero ni supone órdenes reales.';
+  'Simulador educativo con dinero ficticio, sin ejecución de órdenes reales en mercado. Los precios en euros proceden de fuente pública no oficial (Yahoo Finance), pueden presentar retraso o corresponder al último cierre cuando el mercado está cerrado. Los impuestos mostrados son una estimación fiscal simplificada que no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID).';
 
 export function SandboxView({
   initialSection = 'portfolio',
@@ -157,6 +157,20 @@ export function SandboxView({
         <SandboxGuestInvite onOpenAuth={onOpenAuth} />
       )}
 
+      {/* Aviso educativo y legal visible siempre para usuarios autenticados (alta y cartera activa) */}
+      {!auth.loading && auth.enabled && auth.user && (
+        <div
+          role="note"
+          className="flex items-start gap-2.5 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+        >
+          <Info className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+          <p className="leading-relaxed">
+            <strong className="font-semibold">Aviso legal: </strong>
+            {SANDBOX_NOTICE}
+          </p>
+        </div>
+      )}
+
       {/* Estado 2: cargando sesión o estado del servidor */}
       {(auth.loading || (auth.enabled && auth.user && loading && !snapshot && !error)) && (
         <ViewTemplate.Section id="sandbox-loading" variant="card">
@@ -196,17 +210,6 @@ export function SandboxView({
       {/* Estado 5: usuario con cartera activa */}
       {!auth.loading && auth.enabled && auth.user && snapshot && panelProps && (
         <>
-          <div
-            role="note"
-            className="flex items-start gap-2.5 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
-          >
-            <Info className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
-            <p className="leading-relaxed">
-              <strong className="font-semibold">Simulador educativo: </strong>
-              {SANDBOX_NOTICE}
-            </p>
-          </div>
-
           {snapshot.accrual.warnings.length > 0 && (
             <div
               role="status"

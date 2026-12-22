@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   FastForward,
   Flag,
+  Info,
   Loader2,
   Play,
   RefreshCw,
@@ -1253,8 +1254,18 @@ export function CampanaPlayPanel({
             onSelectBudgetPreset={handleSelectBudgetPreset}
             feeHelp={CAMPANA_HELP.orderFee}
             fifoHelp={CAMPANA_HELP.fifoAndTaxes}
+            disclaimer="Simulación educativa con dinero ficticio y precios históricos normalizados (base 100), sin ejecución de órdenes reales en mercado."
           />
         </div>
+      </div>
+
+      {/* Nota fiscal educativa */}
+      <div
+        role="note"
+        className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600"
+      >
+        <Info className="w-4 h-4 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" />
+        <p className="leading-relaxed">{snapshot.taxNote}</p>
       </div>
 
       {/* Guía conceptual desplegable (solo definiciones y reglas, sin contexto histórico) */}

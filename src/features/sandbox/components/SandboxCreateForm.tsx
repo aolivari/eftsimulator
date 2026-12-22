@@ -215,7 +215,6 @@ export function SandboxCreateForm({ onCreated }: SandboxCreateFormProps) {
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-semibold text-slate-900">{broker.name}</span>
-                          {broker.badge && <Badge tone="slate">{broker.badge}</Badge>}
                         </div>
                         {terms ? (
                           <div className="space-y-0.5 text-xs text-slate-600 leading-relaxed">
