@@ -56,9 +56,9 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-25 | Retos en vivo: definición y evaluación | helium | SBX-11, SBX-21 | fusionada | — | [#63](https://github.com/aolivari/eftsimulator/pull/63) |
 | SBX-26 | Retos en vivo: interfaz | helium | SBX-18, SBX-22, SBX-25 | fusionada | — | [#64](https://github.com/aolivari/eftsimulator/pull/64) |
 | SBX-27 | Textos de niveles y ayudas | hydrogen | SBX-20, SBX-24 | fusionada | — | [#62](https://github.com/aolivari/eftsimulator/pull/62) |
-| SBX-28 | Revisión de trampas y seguridad | opus | SBX-16, SBX-17, SBX-21, SBX-25 | pendiente | — | — |
-| SBX-29 | Revisión de cumplimiento | haiku | SBX-24, SBX-26, SBX-27 | pendiente | — | — |
-| SBX-30 | Documentación y limpieza | flash | SBX-28, SBX-29 | pendiente | — | — |
+| SBX-28 | Revisión de trampas y seguridad | opus | SBX-16, SBX-17, SBX-21, SBX-25 | fusionada | — | [#66](https://github.com/aolivari/eftsimulator/pull/66) |
+| SBX-29 | Revisión de cumplimiento | haiku | SBX-24, SBX-26, SBX-27 | fusionada | — | [#65](https://github.com/aolivari/eftsimulator/pull/65) |
+| SBX-30 | Documentación y limpieza | haiku | SBX-28, SBX-29 | fusionada | — | [#67](https://github.com/aolivari/eftsimulator/pull/67) |
 
 Estados válidos: `pendiente`, `en curso`, `en revisión`, `fusionada`, `bloqueada`.
 
@@ -707,6 +707,12 @@ Inventario completo de textos con implicación legal, notas fiscales, avisos de 
 
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
+
+### 2026-12-22 · Cierre de la épica · propietario/Claude · terminada
+- Hecho: las 30 historias (SBX-01 a SBX-30) están fusionadas en `master`. La tabla de historias está al día. El saneamiento de `supabase/schema.sql` (niveles `nivel_1`…`nivel_5` y carteras activas duplicadas) se ejecutó en Supabase.
+- Verificado en producción con una cuenta real: compra y venta en el sandbox (cuentas cuadradas al céntimo), historial, Nivel 1 de la máquina del tiempo completo con desvelado de fechas al final, y la API sin sesión (`401`, acciones desconocidas `400`, cuerpo de 70 KB `413`).
+- Corregido tras la prueba (PR #68): límite de 64 KB por `Content-Length`, códigos `CMP_*` fuera de la interfaz de campaña y textos de Ciclos que juzgaban.
+- Pendiente, fuera de esta épica: confirmar cómo se dispara `/api/news/ingest` (no tiene cron en `vercel.json`) y probar un reto en vivo de principio a fin. Las fechas y series de los niveles son legibles en el repositorio público (riesgo aceptado en SBX-28).
 
 ### 2026-12-22 · SBX-30 · haiku · en revisión
 - Hecho: `AGENTS.md`, `README.md` y `.env.example` puestos al día con lo que hay en `master`. En `AGENTS.md`: las 9 pestañas (con el sandbox como portada), las features `sandbox/`, `campana/`, `noticias/`, `casos-uso/` y el stub `holdings/`, `api/sandbox.ts` con sus acciones, los módulos `_sandbox/` y `_campaign/`, las 8 tablas y las 2 RPC, las variables de entorno completas, el cron de noticias, los tests (`test:sandbox`, `test:holdings`, `test:pipeline`) y las trampas 7 a 13 (ids `nivel_N`, repo público, límite de funciones de Vercel, precio con mercado cerrado, escrituras y límites, `portfolioId` ajeno, ingesta sin cron). En `README.md`: qué hace cada pestaña y si pide cuenta, cómo funciona el sandbox y comprobaciones. En `.env.example`: `SUPABASE_URL` como alternativa y las variables de Telegram y Trello como opcionales.
