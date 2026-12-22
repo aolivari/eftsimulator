@@ -53,7 +53,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-22 | Mapa de niveles | helium | SBX-21 | fusionada | — | [#57](https://github.com/aolivari/eftsimulator/pull/57) |
 | SBX-23 | Pantalla de partida | helium | SBX-14, SBX-18, SBX-22 | fusionada | — | [#59](https://github.com/aolivari/eftsimulator/pull/59) |
 | SBX-24 | Resultado del nivel | helium | SBX-23 | fusionada | — | [#61](https://github.com/aolivari/eftsimulator/pull/61) |
-| SBX-25 | Retos en vivo: definición y evaluación | sonet | SBX-11, SBX-21 | pendiente | — | — |
+| SBX-25 | Retos en vivo: definición y evaluación | helium | SBX-11, SBX-21 | fusionada | — | [#63](https://github.com/aolivari/eftsimulator/pull/63) |
 | SBX-26 | Retos en vivo: interfaz | sonet | SBX-18, SBX-22, SBX-25 | pendiente | — | — |
 | SBX-27 | Textos de niveles y ayudas | hydrogen | SBX-20, SBX-24 | fusionada | — | [#62](https://github.com/aolivari/eftsimulator/pull/62) |
 | SBX-28 | Revisión de trampas y seguridad | opus | SBX-16, SBX-17, SBX-21, SBX-25 | pendiente | — | — |
