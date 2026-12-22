@@ -20,12 +20,16 @@ import {
   CAMPAIGN_HISTORY_LEVEL_IDS,
   CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION,
   CAMPAIGN_INITIAL_CAPITAL,
+  CAMPAIGN_LIVE_CHALLENGE_IDS,
+  CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION,
 } from '../../src/types/sandbox.js';
 import type {
   CampaignAssetOption,
   CampaignHistoryLevelDefinition,
   CampaignHistoryLevelId,
   CampaignLevelPublicMeta,
+  CampaignLiveChallengeDefinition,
+  CampaignLiveChallengeId,
   CampaignRevealedInstrument,
 } from '../../src/types/sandbox.js';
 import { CAMPAIGN_ASSET_LABELS, CAMPAIGN_ASSET_OPTIONS } from '../../src/engine/sandbox/scoring.js';
@@ -271,7 +275,7 @@ export function getCampaignHistoryLevel(id: string): CampaignHistoryLevelDefinit
  * reales (`startMonth`, `endMonth`) y el bloque `reveal`.
  */
 export function toPublicCampaignLevel(
-  level: CampaignHistoryLevelDefinition,
+  level: CampaignHistoryLevelDefinition | CampaignLiveChallengeDefinition,
 ): CampaignLevelPublicMeta {
   const base: CampaignLevelPublicMeta = {
     id: level.id,
@@ -295,4 +299,84 @@ export function toPublicCampaignLevel(
 /** Devuelve la lista ordenada de los 5 niveles históricos con solo sus metadatos públicos. */
 export function listPublicCampaignHistoryLevels(): CampaignLevelPublicMeta[] {
   return CAMPAIGN_HISTORY_LEVELS.map(toPublicCampaignLevel);
+}
+
+// ─── Retos en vivo (SBX-25) ──────────────────────────────────────────────────
+
+/**
+ * Los 3 retos en vivo con precios reales de mercado en EUR (`SANDBOX_CATALOG`), capital único de
+ * `10.000 €` y sin aportación mensual (`monthlyContribution = 0`):
+ *  1. `live_2w`: 14 días naturales, exige al menos 3 clases de activo distintas al cierre, límite de caída 5 %.
+ *  2. `live_1m`: 30 días naturales, límite de caída 8 %.
+ *  3. `live_3m`: 90 días naturales, límite de caída 12 %.
+ */
+export const CAMPAIGN_LIVE_CHALLENGES: readonly CampaignLiveChallengeDefinition[] = [
+  {
+    id: 'live_2w',
+    kind: 'live',
+    order: 1,
+    publicTitle: 'Reto de 2 semanas',
+    publicDescription:
+      'Reto en vivo de 14 días naturales con 10.000 € iniciales. Al cierre debes mantener al menos 3 clases de activo distintas en cartera y no superar una caída máxima del 5 % para lograr la segunda estrella.',
+    initialCapital: CAMPAIGN_INITIAL_CAPITAL,
+    monthlyContribution: CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION,
+    durationMonths: null,
+    durationDays: 14,
+    maxDrawdownLimit: 0.05,
+    minAssetClasses: 3,
+    availableAssets: buildAvailableAssets(ALL_CAMPAIGN_ASSET_CLASSES),
+  },
+  {
+    id: 'live_1m',
+    kind: 'live',
+    order: 2,
+    publicTitle: 'Reto de 1 mes',
+    publicDescription:
+      'Reto en vivo de 30 días naturales con 10.000 € iniciales. Para lograr la segunda estrella la caída máxima no debe superar el 8 %.',
+    initialCapital: CAMPAIGN_INITIAL_CAPITAL,
+    monthlyContribution: CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION,
+    durationMonths: null,
+    durationDays: 30,
+    maxDrawdownLimit: 0.08,
+    availableAssets: buildAvailableAssets(ALL_CAMPAIGN_ASSET_CLASSES),
+  },
+  {
+    id: 'live_3m',
+    kind: 'live',
+    order: 3,
+    publicTitle: 'Reto de 3 meses',
+    publicDescription:
+      'Reto en vivo de 90 días naturales con 10.000 € iniciales. Para lograr la segunda estrella la caída máxima no debe superar el 12 %.',
+    initialCapital: CAMPAIGN_INITIAL_CAPITAL,
+    monthlyContribution: CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION,
+    durationMonths: null,
+    durationDays: 90,
+    maxDrawdownLimit: 0.12,
+    availableAssets: buildAvailableAssets(ALL_CAMPAIGN_ASSET_CLASSES),
+  },
+];
+
+/** Diccionario indexado por identificador de reto en vivo (`live_2w`, `live_1m`, `live_3m`). */
+export const CAMPAIGN_LIVE_CHALLENGES_BY_ID: Readonly<
+  Record<CampaignLiveChallengeId, CampaignLiveChallengeDefinition>
+> = Object.fromEntries(CAMPAIGN_LIVE_CHALLENGES.map((challenge) => [challenge.id, challenge])) as Record<
+  CampaignLiveChallengeId,
+  CampaignLiveChallengeDefinition
+>;
+
+const LIVE_CHALLENGE_ID_SET = new Set<string>(CAMPAIGN_LIVE_CHALLENGE_IDS);
+
+/** Comprueba si una cadena corresponde a uno de los 3 retos en vivo (`live_2w`, `live_1m`, `live_3m`). */
+export function isCampaignLiveChallengeId(value: string): value is CampaignLiveChallengeId {
+  return LIVE_CHALLENGE_ID_SET.has(value);
+}
+
+/** Obtiene la definición de un reto en vivo por su identificador. */
+export function getCampaignLiveChallenge(id: string): CampaignLiveChallengeDefinition | undefined {
+  return isCampaignLiveChallengeId(id) ? CAMPAIGN_LIVE_CHALLENGES_BY_ID[id] : undefined;
+}
+
+/** Devuelve la lista ordenada de los 3 retos en vivo con sus metadatos públicos. */
+export function listPublicCampaignLiveChallenges(): CampaignLevelPublicMeta[] {
+  return CAMPAIGN_LIVE_CHALLENGES.map(toPublicCampaignLevel);
 }

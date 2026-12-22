@@ -13,6 +13,7 @@
 // Operar más veces NO suma ni resta puntos: la evaluación depende exclusivamente de haber terminado,
 // de la caída máxima sobre la serie de rentabilidad ponderada por tiempo (TWR, SBX-08) y del valor
 // final frente al plan automático.
+import { getSandboxEtf } from '../../data/sandboxCatalog.js';
 import type { AssetClass } from '../../types/simulation.js';
 import { CAMPAIGN_HISTORY_LEVEL_IDS } from '../../types/sandbox.js';
 import type {
@@ -20,13 +21,14 @@ import type {
   CampaignAttemptSummary,
   CampaignHistoryLevelId,
   CampaignLevelProgress,
+  CampaignScoreDiversification,
   CampaignScoreInput,
   CampaignScoreResult,
   CampaignStars,
   EUR,
   LedgerOperation,
 } from '../../types/sandbox.js';
-import { roundEur } from './ledger.js';
+import { deriveLedgerState, roundEur } from './ledger.js';
 import { maxDrawdown, timeWeightedReturn } from './metrics.js';
 import type { ValuationPoint } from './metrics.js';
 
@@ -144,6 +146,34 @@ function parseTimestamp(iso: string): number {
   return time;
 }
 
+/** Resuelve la clase de activo de cualquier ticker del catálogo sandbox o anónimo de campaña. */
+export function resolveCampaignOrCatalogAssetClass(ticker: string): AssetClass | undefined {
+  return getSandboxEtf(ticker)?.assetClass ?? getAssetClassFromCampaignTicker(ticker);
+}
+
+/**
+ * Devuelve las clases de activo distintas mantenidas actualmente en posiciones abiertas (`shares > 0`)
+ * según el libro de operaciones proporcionado.
+ */
+export function getHeldAssetClasses(
+  operations: readonly LedgerOperation[],
+  resolveAssetClass: (ticker: string) => AssetClass | undefined = resolveCampaignOrCatalogAssetClass,
+): AssetClass[] {
+  const derived = deriveLedgerState(operations);
+  if (!derived.ok) {
+    throw new Error(`scoring: libro de operaciones inválido al comprobar diversificación (${derived.reason}).`);
+  }
+  const classes = new Set<AssetClass>();
+  for (const pos of derived.state.positions) {
+    if (pos.shares <= 0) continue;
+    const assetClass = resolveAssetClass(pos.ticker);
+    if (assetClass) {
+      classes.add(assetClass);
+    }
+  }
+  return [...classes];
+}
+
 // ─── Evaluación de estrellas ─────────────────────────────────────────────────
 
 /**
@@ -151,7 +181,9 @@ function parseTimestamp(iso: string): number {
  *
  * - Si `completed` es `false`, devuelve `0` estrellas y todas las banderas en `false`.
  * - Si `completed` es `true`:
- *   - `1` estrella por terminar el escenario.
+ *   - Si el reto exige `minAssetClasses` (p. ej. `3` en `live_2w`) y `actualAssetClasses < minAssetClasses`,
+ *     devuelve `0` estrellas porque no se cumplió la regla obligatoria de diversificación al cierre.
+ *   - `1` estrella por terminar el escenario cumpliendo sus reglas.
  *   - `2` estrellas si además `userMaxDrawdown <= maxDrawdownLimit`.
  *   - `3` estrellas si además `userMaxDrawdown <= maxDrawdownLimit` y `userFinalValue >= benchmarkFinalValue`.
  *   - Si supera `maxDrawdownLimit` pero bate al plan automático, `stars` se queda en `1` (porque no
@@ -168,13 +200,34 @@ export function evaluateCampaignScore(input: CampaignScoreInput): CampaignScoreR
   const excessValue = roundEur(userFinalValue - benchmarkFinalValue);
   const drawdownMargin = input.maxDrawdownLimit - input.userMaxDrawdown;
 
+  let diversification: CampaignScoreDiversification | undefined;
+  if (input.minAssetClasses !== undefined) {
+    if (!Number.isInteger(input.minAssetClasses) || input.minAssetClasses < 1) {
+      throw new Error(`scoring: minAssetClasses no válido (${String(input.minAssetClasses)}).`);
+    }
+    const heldList = input.heldAssetClasses ? [...new Set(input.heldAssetClasses)] : [];
+    const actualAssetClasses =
+      input.actualAssetClasses !== undefined ? input.actualAssetClasses : heldList.length;
+    if (!Number.isInteger(actualAssetClasses) || actualAssetClasses < 0) {
+      throw new Error(`scoring: actualAssetClasses no válido (${String(actualAssetClasses)}).`);
+    }
+    const met = input.completed && actualAssetClasses >= input.minAssetClasses;
+    diversification = {
+      requiredAssetClasses: input.minAssetClasses,
+      actualAssetClasses,
+      assetClasses: heldList,
+      met,
+    };
+  }
+
   if (!input.completed) {
-    return {
+    const result: CampaignScoreResult = {
       stars: 0,
       criteria: {
         completed: false,
         withinDrawdownLimit: false,
         beatBenchmark: false,
+        ...(diversification ? { diversificationMet: false } : {}),
       },
       userMaxDrawdown: input.userMaxDrawdown,
       maxDrawdownLimit: input.maxDrawdownLimit,
@@ -183,22 +236,31 @@ export function evaluateCampaignScore(input: CampaignScoreInput): CampaignScoreR
       benchmarkFinalValue,
       excessValue,
     };
+    if (diversification) {
+      result.diversification = diversification;
+    }
+    return result;
   }
 
   const withinDrawdownLimit = input.userMaxDrawdown <= input.maxDrawdownLimit + DRAWDOWN_EPSILON;
   const beatBenchmark = userFinalValue >= benchmarkFinalValue;
+  const diversificationMet = diversification ? diversification.met : true;
 
-  let stars: CampaignStars = 1;
-  if (withinDrawdownLimit) {
-    stars = beatBenchmark ? 3 : 2;
+  let stars: CampaignStars = 0;
+  if (diversificationMet) {
+    stars = 1;
+    if (withinDrawdownLimit) {
+      stars = beatBenchmark ? 3 : 2;
+    }
   }
 
-  return {
+  const result: CampaignScoreResult = {
     stars,
     criteria: {
       completed: true,
       withinDrawdownLimit,
       beatBenchmark,
+      ...(diversification ? { diversificationMet } : {}),
     },
     userMaxDrawdown: input.userMaxDrawdown,
     maxDrawdownLimit: input.maxDrawdownLimit,
@@ -207,6 +269,10 @@ export function evaluateCampaignScore(input: CampaignScoreInput): CampaignScoreR
     benchmarkFinalValue,
     excessValue,
   };
+  if (diversification) {
+    result.diversification = diversification;
+  }
+  return result;
 }
 
 export interface ScoreCampaignPortfolioParams {
@@ -220,6 +286,10 @@ export interface ScoreCampaignPortfolioParams {
   benchmarkFinalValue: EUR;
   /** Límite de caída máxima del nivel o reto (fracción positiva). */
   maxDrawdownLimit: number;
+  /** Mínimo de clases de activo distintas exigidas al cierre (p. ej. `3` en `live_2w`). */
+  minAssetClasses?: number;
+  /** Resolvedor opcional de clase de activo por ticker. */
+  resolveAssetClass?: (ticker: string) => AssetClass | undefined;
 }
 
 /**
@@ -245,12 +315,24 @@ export function scoreCampaignPortfolio(params: ScoreCampaignPortfolioParams): Ca
     }
   }
 
+  const heldAssetClasses =
+    params.minAssetClasses !== undefined
+      ? getHeldAssetClasses(params.operations, params.resolveAssetClass)
+      : undefined;
+
   return evaluateCampaignScore({
     completed: params.completed,
     userFinalValue: latestValuation.value,
     benchmarkFinalValue: params.benchmarkFinalValue,
     userMaxDrawdown: drawdown.depth,
     maxDrawdownLimit: params.maxDrawdownLimit,
+    ...(params.minAssetClasses !== undefined && heldAssetClasses !== undefined
+      ? {
+          minAssetClasses: params.minAssetClasses,
+          actualAssetClasses: heldAssetClasses.length,
+          heldAssetClasses,
+        }
+      : {}),
   });
 }
 

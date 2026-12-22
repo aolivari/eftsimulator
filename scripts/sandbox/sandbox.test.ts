@@ -5600,5 +5600,731 @@ sbx17_describe('SBX-17 · Reiniciar la cartera del sandbox (action=reset)', () =
   });
 });
 
+// ─── SBX-25 · Retos en vivo: definición y evaluación ──────────────────────────
+const {
+  describe: sbx25_describe,
+  it: sbx25_it,
+} = await import('node:test');
+const { default: sbx25_assert } = await import('node:assert/strict');
+const {
+  CAMPAIGN_LIVE_CHALLENGES: sbx25_CAMPAIGN_LIVE_CHALLENGES,
+  getCampaignLiveChallenge: sbx25_getCampaignLiveChallenge,
+  listPublicCampaignLiveChallenges: sbx25_listPublicCampaignLiveChallenges,
+} = await import('../../api/_campaign/levels.ts');
+const { computeLiveChallengeEndsAt: sbx25_computeLiveChallengeEndsAt } = await import(
+  '../../api/_campaign/liveChallenges.ts'
+);
+const { handleSandboxRequest: sbx25_handleSandboxRequest } = await import(
+  '../../api/_sandbox/service.ts'
+);
+const {
+  scoreCampaignPortfolio: sbx25_scoreCampaignPortfolio,
+  getHeldAssetClasses: sbx25_getHeldAssetClasses,
+} = await import('../../src/engine/sandbox/scoring.ts');
+const { appendOperation: sbx25_appendOperation } = await import(
+  '../../src/engine/sandbox/ledger.ts'
+);
+import type { SandboxServiceDeps as sbx25_SandboxServiceDeps } from '../../api/_sandbox/service.ts';
+import type {
+  CreatePortfolioRpcInput as sbx25_CreatePortfolioRpcInput,
+  PortfolioRecord as sbx25_PortfolioRecord,
+  SandboxStore as sbx25_SandboxStore,
+  UpdatePortfolioInput as sbx25_UpdatePortfolioInput,
+} from '../../api/_sandbox/store.ts';
+import type { SandboxDailyHistoryProvider as sbx25_HistoryProvider } from '../../api/_sandbox/history.ts';
+import type {
+  SandboxCorporateEventsProvider as sbx25_EventsProvider,
+  SandboxQuoteProvider as sbx25_QuoteProvider,
+} from '../../api/_sandbox/quotes.ts';
+import type {
+  LedgerOperation as sbx25_LedgerOperation,
+  LiveChallengeAbandonResponseBody as sbx25_LiveAbandonBody,
+  LiveChallengeOrderResponseBody as sbx25_LiveOrderBody,
+  LiveChallengeStartResponseBody as sbx25_LiveStartBody,
+  LiveChallengeStateResponseBody as sbx25_LiveStateBody,
+  LiveChallengesResponseBody as sbx25_LiveChallengesBody,
+} from '../../src/types/sandbox.ts';
+
+function sbx25_createLiveHarness(options: {
+  initialNowIso: string;
+  pricesByTicker: Record<string, number>;
+  dailyClosesByTicker: Record<string, Array<{ date: string; price: number }>>;
+  dividendsByTicker?: Record<string, Array<{ ticker: string; exDate: string; amountPerShare: number }>>;
+}) {
+  let currentNowIso = options.initialNowIso;
+  const portfolios = new Map<string, sbx25_PortfolioRecord>();
+  const operationsByPortfolio = new Map<string, sbx25_LedgerOperation[]>();
+  let portfolioSeq = 0;
+  let opSeq = 0;
+
+  const store: sbx25_SandboxStore = {
+    async verifyAccessToken(token) {
+      if (token === 'tok-u1') return { userId: 'u1' };
+      if (token === 'tok-u2') return { userId: 'u2' };
+      return null;
+    },
+    async findActivePortfolio(userId, mode) {
+      const matches = [...portfolios.values()]
+        .filter((r) => r.portfolio.userId === userId && r.portfolio.mode === mode && r.portfolio.status === 'active')
+        .sort((a, b) => b.portfolio.createdAt.localeCompare(a.portfolio.createdAt));
+      return matches[0] ?? null;
+    },
+    async listPortfolios(userId, mode) {
+      return [...portfolios.values()]
+        .filter((r) => r.portfolio.userId === userId && r.portfolio.mode === mode)
+        .sort((a, b) => b.portfolio.createdAt.localeCompare(a.portfolio.createdAt));
+    },
+    async findPortfolioById(userId, portfolioId) {
+      const rec = portfolios.get(portfolioId);
+      return rec && rec.portfolio.userId === userId ? rec : null;
+    },
+    async findPortfolioByCreationKey(userId, creationKey) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === userId && rec.creationKey === creationKey) return rec;
+      }
+      return null;
+    },
+    async listOperations(userId, portfolioId) {
+      const rec = portfolios.get(portfolioId);
+      if (!rec || rec.portfolio.userId !== userId) return [];
+      return [...(operationsByPortfolio.get(portfolioId) ?? [])];
+    },
+    async createPortfolio(input: sbx25_CreatePortfolioRpcInput) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === input.userId && rec.creationKey === input.creationKey) {
+          return { ok: true, portfolioId: rec.portfolio.id, created: false };
+        }
+      }
+      const id = `sbx25-p-${++portfolioSeq}`;
+      const record: sbx25_PortfolioRecord = {
+        creationKey: input.creationKey,
+        portfolio: {
+          id,
+          userId: input.userId,
+          mode: input.mode,
+          brokerId: input.brokerId,
+          initialCapital: input.initialCapital,
+          monthlyContribution: input.monthlyContribution,
+          level: input.level ?? null,
+          simulatedMonth: input.simulatedMonth ?? null,
+          status: 'active',
+          createdAt: input.startedAt,
+        },
+      };
+      portfolios.set(id, record);
+      const ops: sbx25_LedgerOperation[] = [];
+      if (input.initialCapital > 0) {
+        ops.push({
+          id: `sbx25-op-${++opSeq}`,
+          portfolioId: id,
+          executedAt: input.startedAt,
+          idempotencyKey: 'initial-deposit',
+          type: 'deposit',
+          amount: input.initialCapital,
+        });
+      }
+      operationsByPortfolio.set(id, ops);
+      return { ok: true, portfolioId: id, created: true };
+    },
+    async appendOperations(input) {
+      const rec = portfolios.get(input.portfolioId);
+      if (!rec || rec.portfolio.userId !== input.userId) {
+        return { ok: false, code: 'portfolio_not_found', reason: 'Cartera no encontrada.', idempotencyKey: null };
+      }
+      if (rec.portfolio.status !== 'active') {
+        return { ok: false, code: 'portfolio_not_active', reason: 'La cartera no está activa.', idempotencyKey: null };
+      }
+      const current = [...(operationsByPortfolio.get(input.portfolioId) ?? [])];
+      const existingKeys = new Set(current.map((op) => op.idempotencyKey));
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+
+      for (const candidate of input.operations) {
+        if (existingKeys.has(candidate.idempotencyKey)) {
+          duplicates.push(candidate.idempotencyKey);
+          continue;
+        }
+        const op: sbx25_LedgerOperation = {
+          ...candidate,
+          id: `sbx25-op-${++opSeq}`,
+          portfolioId: input.portfolioId,
+        };
+        const check = sbx25_appendOperation(current, op);
+        if (!check.ok) {
+          return {
+            ok: false,
+            code: check.code,
+            reason: check.reason,
+            idempotencyKey: candidate.idempotencyKey,
+          };
+        }
+        current.push(op);
+        existingKeys.add(op.idempotencyKey);
+        inserted.push({ id: op.id, idempotencyKey: op.idempotencyKey });
+      }
+      operationsByPortfolio.set(input.portfolioId, current);
+      return { ok: true, cash: 0, inserted, duplicates };
+    },
+    async updatePortfolio(input: sbx25_UpdatePortfolioInput) {
+      const rec = portfolios.get(input.portfolioId);
+      if (!rec || rec.portfolio.userId !== input.userId) return null;
+      const updated: sbx25_PortfolioRecord = {
+        ...rec,
+        portfolio: {
+          ...rec.portfolio,
+          ...(input.simulatedMonth !== undefined ? { simulatedMonth: input.simulatedMonth } : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.stars !== undefined ? { stars: input.stars } : {}),
+          ...(input.scoreSummary !== undefined ? { scoreSummary: input.scoreSummary } : {}),
+          ...(input.finishedAt !== undefined ? { finishedAt: input.finishedAt } : {}),
+        },
+      };
+      portfolios.set(input.portfolioId, updated);
+      return updated;
+    },
+  };
+
+  const quotes: sbx25_QuoteProvider = {
+    async getQuote(ticker, nowIso) {
+      const price = options.pricesByTicker[ticker];
+      if (!price) {
+        return {
+          ok: false,
+          code: 'price_unavailable',
+          status: 502,
+          reason: `Sin cotización para ${ticker}.`,
+        };
+      }
+      return {
+        ok: true,
+        quote: {
+          ticker,
+          yahooSymbol: `${ticker}.DE`,
+          price,
+          currency: 'EUR',
+          priceAsOf: nowIso ?? currentNowIso,
+          marketState: 'REGULAR',
+          isMarketOpen: true,
+          exchange: 'XETRA',
+        },
+      };
+    },
+  };
+
+  const history: sbx25_HistoryProvider = {
+    async getDailyCloses(ticker) {
+      // Devuelve INTENCIONALMENTE todas las barras (incluidas las posteriores a `endsAt`)
+      // para verificar que el servidor filtra estrictamente `<= endsAt`.
+      const closes = options.dailyClosesByTicker[ticker] ?? [];
+      return {
+        ok: true,
+        ticker,
+        yahooSymbol: `${ticker}.DE`,
+        currency: 'EUR',
+        closes: closes.map((c) => ({ ...c })),
+      };
+    },
+  };
+
+  const events: sbx25_EventsProvider = {
+    async getCorporateEvents(ticker) {
+      const closes = options.dailyClosesByTicker[ticker] ?? [];
+      const dividends = options.dividendsByTicker?.[ticker] ?? [];
+      return {
+        ok: true,
+        events: {
+          ticker,
+          yahooSymbol: `${ticker}.DE`,
+          currency: 'EUR',
+          dividends: dividends.map((d) => ({ ...d })),
+          splits: [],
+          closes: closes.map((c) => ({ ...c })),
+        },
+      };
+    },
+  };
+
+  const deps: sbx25_SandboxServiceDeps = {
+    store,
+    quotes,
+    events,
+    history,
+    now: () => currentNowIso,
+  };
+
+  return {
+    deps,
+    portfolios,
+    setNow: (iso: string) => {
+      currentNowIso = iso;
+    },
+    setQuotePrice: (ticker: string, price: number) => {
+      options.pricesByTicker[ticker] = price;
+    },
+  };
+}
+
+sbx25_describe('SBX-25 · Retos en vivo: definición y evaluación', () => {
+  sbx25_it('define los 3 retos (2 semanas con 3 clases, 1 mes y 3 meses) con capital obligatorio de 10.000 €', () => {
+    sbx25_assert.equal(sbx25_CAMPAIGN_LIVE_CHALLENGES.length, 3);
+    sbx25_assert.deepEqual(
+      sbx25_CAMPAIGN_LIVE_CHALLENGES.map((c) => c.id),
+      ['live_2w', 'live_1m', 'live_3m'],
+    );
+
+    const w2 = sbx25_getCampaignLiveChallenge('live_2w')!;
+    const m1 = sbx25_getCampaignLiveChallenge('live_1m')!;
+    const m3 = sbx25_getCampaignLiveChallenge('live_3m')!;
+
+    sbx25_assert.equal(w2.durationDays, 14);
+    sbx25_assert.equal(w2.minAssetClasses, 3);
+    sbx25_assert.equal(m1.durationDays, 30);
+    sbx25_assert.equal(m1.minAssetClasses, undefined);
+    sbx25_assert.equal(m3.durationDays, 90);
+    sbx25_assert.equal(m3.minAssetClasses, undefined);
+
+    for (const c of sbx25_CAMPAIGN_LIVE_CHALLENGES) {
+      sbx25_assert.equal(c.kind, 'live');
+      sbx25_assert.equal(c.initialCapital, 10_000);
+      sbx25_assert.equal(c.monthlyContribution, 0);
+      sbx25_assert.equal(c.durationMonths, null);
+      sbx25_assert.ok(c.maxDrawdownLimit > 0 && c.maxDrawdownLimit < 0.2);
+      sbx25_assert.equal(c.availableAssets.length, 7);
+    }
+
+    const publicList = sbx25_listPublicCampaignLiveChallenges();
+    sbx25_assert.equal(publicList.length, 3);
+    sbx25_assert.equal(publicList[0].minAssetClasses, 3);
+  });
+
+  sbx25_it('exige 3 clases de activo distintas al cierre en live_2w para puntuar (0 estrellas si incumple, 1..3 si cumple)', () => {
+    const t0 = '2026-01-05T10:00:00.000Z';
+    const tEnd = '2026-01-19T10:00:00.000Z';
+    const valuations = [
+      { date: t0, value: 10_000 },
+      { date: tEnd, value: 10_200 },
+    ];
+
+    // Solo 2 ETFs de la misma clase (`global_equity`: VWCE + IWDA) -> 1 clase < 3
+    const sameClassOps: sbx25_LedgerOperation[] = [
+      { id: 'd1', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'initial-deposit', type: 'deposit', amount: 10_000 },
+      { id: 'b1', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'b1', type: 'buy', ticker: 'VWCE', shares: 40, price: 100, amount: 4000, fee: 0 },
+      { id: 'b2', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'b2', type: 'buy', ticker: 'IWDA', shares: 40, price: 100, amount: 4000, fee: 0 },
+    ];
+    sbx25_assert.deepEqual(sbx25_getHeldAssetClasses(sameClassOps), ['global_equity']);
+    const failSameClass = sbx25_scoreCampaignPortfolio({
+      completed: true,
+      operations: sameClassOps,
+      valuations,
+      benchmarkFinalValue: 10_100,
+      maxDrawdownLimit: 0.05,
+      minAssetClasses: 3,
+    });
+    sbx25_assert.equal(failSameClass.stars, 0);
+    sbx25_assert.equal(failSameClass.criteria.completed, true);
+    sbx25_assert.equal(failSameClass.criteria.diversificationMet, false);
+    sbx25_assert.equal(failSameClass.diversification?.actualAssetClasses, 1);
+    sbx25_assert.equal(failSameClass.diversification?.met, false);
+
+    // 3 clases distintas (`VWCE` global_equity, `AGGH` bonds, `SGLD` gold) -> 3 estrellas
+    const threeClassOps: sbx25_LedgerOperation[] = [
+      { id: 'd1', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'initial-deposit', type: 'deposit', amount: 10_000 },
+      { id: 'b1', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'b1', type: 'buy', ticker: 'VWCE', shares: 30, price: 100, amount: 3000, fee: 0 },
+      { id: 'b2', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'b2', type: 'buy', ticker: 'AGGH', shares: 30, price: 100, amount: 3000, fee: 0 },
+      { id: 'b3', portfolioId: 'p1', executedAt: t0, idempotencyKey: 'b3', type: 'buy', ticker: 'SGLD', shares: 30, price: 100, amount: 3000, fee: 0 },
+    ];
+    const passThreeClasses = sbx25_scoreCampaignPortfolio({
+      completed: true,
+      operations: threeClassOps,
+      valuations,
+      benchmarkFinalValue: 10_100,
+      maxDrawdownLimit: 0.05,
+      minAssetClasses: 3,
+    });
+    sbx25_assert.equal(passThreeClasses.stars, 3);
+    sbx25_assert.equal(passThreeClasses.criteria.diversificationMet, true);
+    sbx25_assert.equal(passThreeClasses.diversification?.actualAssetClasses, 3);
+    sbx25_assert.equal(passThreeClasses.diversification?.met, true);
+  });
+
+  sbx25_it('permite un solo reto activo por tipo a la vez, pero varios tipos distintos simultáneamente', async () => {
+    const startIso = '2026-03-01T10:00:00.000Z';
+    const harness = sbx25_createLiveHarness({
+      initialNowIso: startIso,
+      pricesByTicker: { VWCE: 100 },
+      dailyClosesByTicker: { VWCE: [{ date: '2026-03-01T00:00:00.000Z', price: 100 }] },
+    });
+
+    // Inicia live_2w
+    const start2w = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_2w', brokerId: 'myinvestor', creationKey: 'k-2w-1' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(start2w.status, 201);
+    const body2w = start2w.body as sbx25_LiveStartBody;
+    sbx25_assert.equal(body2w.portfolio.initialCapital, 10_000);
+    sbx25_assert.equal(body2w.portfolio.monthlyContribution, 0);
+    sbx25_assert.equal(body2w.daysRemaining, 14);
+    sbx25_assert.equal(body2w.endsAt, sbx25_computeLiveChallengeEndsAt(startIso, 14));
+
+    // Reintento idempotente con la misma creationKey devuelve la misma cartera
+    const retry2w = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_2w', brokerId: 'myinvestor', creationKey: 'k-2w-1' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(retry2w.status, 200);
+    sbx25_assert.equal((retry2w.body as sbx25_LiveStartBody).created, false);
+    sbx25_assert.equal((retry2w.body as sbx25_LiveStartBody).portfolio.id, body2w.portfolio.id);
+
+    // Otro intento con distinta creationKey para live_2w -> 409 active_challenge_exists
+    const dup2w = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_2w', creationKey: 'k-2w-2' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(dup2w.status, 409);
+    sbx25_assert.equal((dup2w.body as { code: string }).code, 'active_challenge_exists');
+
+    // Puede iniciar live_1m y live_3m a la vez
+    const start1m = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_1m', creationKey: 'k-1m-1' },
+      },
+      harness.deps,
+    );
+    const start3m = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_3m', creationKey: 'k-3m-1' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(start1m.status, 201);
+    sbx25_assert.equal(start3m.status, 201);
+
+    const listRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-u1',
+        query: { action: 'live_challenges' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(listRes.status, 200);
+    const listBody = listRes.body as sbx25_LiveChallengesBody;
+    sbx25_assert.equal(listBody.activeChallenges.length, 3);
+    sbx25_assert.deepEqual(
+      listBody.activeChallenges.map((a) => [a.challengeId, a.daysRemaining]),
+      [
+        ['live_2w', 14],
+        ['live_1m', 30],
+        ['live_3m', 90],
+      ],
+    );
+
+    // Abandonar live_2w permite iniciar uno nuevo del mismo tipo
+    const abandonRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_abandon', portfolioId: body2w.portfolio.id },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(abandonRes.status, 200);
+    sbx25_assert.equal((abandonRes.body as sbx25_LiveAbandonBody).portfolio.status, 'archived');
+
+    const restart2w = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_2w', creationKey: 'k-2w-2' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(restart2w.status, 201);
+    sbx25_assert.notEqual((restart2w.body as sbx25_LiveStartBody).portfolio.id, body2w.portfolio.id);
+  });
+
+  sbx25_it('rechaza live_buy y live_sell tras endsAt con 409 challenge_finished y evalúa congelado en endsAt aunque se abra 20 días después con ±50 %', async () => {
+    const t0 = '2026-01-05T10:00:00.000Z';
+    const endsAt = sbx25_computeLiveChallengeEndsAt(t0, 14); // 2026-01-19T10:00:00.000Z
+
+    const dayIso = (offsetDays: number) =>
+      new Date(Date.parse('2026-01-05T00:00:00.000Z') + offsetDays * 86_400_000).toISOString();
+
+    // Hasta día 14 (`endsAt`): VWCE sube a 110, AGGH y SGLD se quedan en 100.
+    // Días 15..34 (DESPUÉS de `endsAt`): VWCE cae a 55 (-50 %), AGGH y SGLD suben a 150 (+50 %)!
+    const vwceCloses: Array<{ date: string; price: number }> = [];
+    const agghCloses: Array<{ date: string; price: number }> = [];
+    const sgldCloses: Array<{ date: string; price: number }> = [];
+
+    for (let d = 0; d <= 34; d++) {
+      if (d <= 14) {
+        vwceCloses.push({ date: dayIso(d), price: d === 14 ? 110 : 100 + Math.round((d * 10) / 14) });
+        agghCloses.push({ date: dayIso(d), price: 100 });
+        sgldCloses.push({ date: dayIso(d), price: 100 });
+      } else {
+        vwceCloses.push({ date: dayIso(d), price: 55 });
+        agghCloses.push({ date: dayIso(d), price: 150 });
+        sgldCloses.push({ date: dayIso(d), price: 150 });
+      }
+    }
+
+    const harness = sbx25_createLiveHarness({
+      initialNowIso: t0,
+      pricesByTicker: { VWCE: 100, AGGH: 100, SGLD: 100 },
+      dailyClosesByTicker: {
+        VWCE: vwceCloses,
+        AGGH: agghCloses,
+        SGLD: sgldCloses,
+      },
+    });
+
+    const startRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_2w', brokerId: 'myinvestor', creationKey: 'k-frozen-1' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(startRes.status, 201);
+    const portfolioId = (startRes.body as sbx25_LiveStartBody).portfolio.id;
+
+    // Compra 3 clases de activo distintas el día 0
+    for (const [idx, ticker] of ['VWCE', 'AGGH', 'SGLD'].entries()) {
+      const buyRes = await sbx25_handleSandboxRequest(
+        {
+          method: 'POST',
+          authorizationHeader: 'Bearer tok-u1',
+          query: {},
+          body: {
+            action: 'live_buy',
+            portfolioId,
+            ticker,
+            budget: 3000,
+            idempotencyKey: `sbx25-b-${idx}`,
+          },
+        },
+        harness.deps,
+      );
+      sbx25_assert.equal(buyRes.status, 200);
+      const buyBody = buyRes.body as sbx25_LiveOrderBody;
+      sbx25_assert.equal(buyBody.diversification.heldCount, idx + 1);
+      sbx25_assert.equal(buyBody.diversification.met, idx + 1 >= 3);
+    }
+
+    // Avanzamos 20 días DESPUÉS de `endsAt` y cambiamos también las cotizaciones en vivo (+50 % / -50 %)
+    const twentyDaysLateIso = new Date(Date.parse(endsAt) + 20 * 86_400_000).toISOString();
+    harness.setNow(twentyDaysLateIso);
+    harness.setQuotePrice('VWCE', 55);
+    harness.setQuotePrice('AGGH', 150);
+    harness.setQuotePrice('SGLD', 150);
+
+    // 1. Consulta `live_state` 20 días tarde -> evalúa y cierra congelado en `endsAt`
+    const closedStateRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-u1',
+        query: { action: 'live_state', portfolioId },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(closedStateRes.status, 200);
+    const closedBody = closedStateRes.body as sbx25_LiveStateBody;
+    sbx25_assert.equal(closedBody.justFinished, true);
+    sbx25_assert.equal(closedBody.portfolio.status, 'finished');
+    sbx25_assert.equal(closedBody.portfolio.finishedAt, endsAt);
+    sbx25_assert.equal(closedBody.canTrade, false);
+    sbx25_assert.equal(closedBody.daysRemaining, 0);
+    sbx25_assert.ok(closedBody.result !== null);
+
+    // La serie diaria termina exactamente en 2026-01-19 (15 días: 2026-01-05..2026-01-19), jamás días posteriores
+    const series = closedBody.result!.comparisonSeries;
+    sbx25_assert.equal(series.length, 15);
+    sbx25_assert.equal(series[0].date, '2026-01-05');
+    sbx25_assert.equal(series[series.length - 1].date, '2026-01-19');
+
+    // Al cierre del día 14: VWCE = 110 (+10 %), AGGH = 100 (0 %), SGLD = 100 (0 %).
+    // El usuario (~10.289 €) queda POR DEBAJO del benchmark VWCE (~10.986 €) -> 2 estrellas (NO 3 por el +50 % posterior!).
+    sbx25_assert.ok(
+      closedBody.result!.userMetrics.finalValue < 10_400,
+      `Valor final debe ignorar el +50 % posterior a endsAt (recibido: ${closedBody.result!.userMetrics.finalValue})`,
+    );
+    sbx25_assert.ok(
+      closedBody.result!.benchmarkMetrics.finalValue > 10_900,
+      `Benchmark VWCE debe conservar el +10 % hasta endsAt e ignorar el -50 % posterior (recibido: ${closedBody.result!.benchmarkMetrics.finalValue})`,
+    );
+    sbx25_assert.equal(closedBody.result!.score.stars, 2);
+    sbx25_assert.equal(closedBody.result!.score.criteria.diversificationMet, true);
+    sbx25_assert.equal(closedBody.result!.score.criteria.withinDrawdownLimit, true);
+    sbx25_assert.equal(closedBody.result!.score.criteria.beatBenchmark, false);
+
+    // 2. Segunda lectura de `live_state` devuelve exactamente el mismo resultado sin reevaluar
+    const reloadRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-u1',
+        query: { action: 'live_state', portfolioId },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(reloadRes.status, 200);
+    const reloadBody = reloadRes.body as sbx25_LiveStateBody;
+    sbx25_assert.equal(reloadBody.justFinished, false);
+    sbx25_assert.equal(reloadBody.result!.userMetrics.finalValue, closedBody.result!.userMetrics.finalValue);
+
+    // 3. Cualquier intento de live_buy o live_sell tras endsAt se rechaza con 409 challenge_finished
+    const lateBuy = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: {
+          action: 'live_buy',
+          portfolioId,
+          ticker: 'VWCE',
+          budget: 500,
+          idempotencyKey: 'late-buy-1',
+        },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(lateBuy.status, 409);
+    sbx25_assert.equal((lateBuy.body as { code: string }).code, 'challenge_finished');
+
+    const lateSell = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: {
+          action: 'live_sell',
+          portfolioId,
+          ticker: 'VWCE',
+          sellAll: true,
+          idempotencyKey: 'late-sell-1',
+        },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(lateSell.status, 409);
+    sbx25_assert.equal((lateSell.body as { code: string }).code, 'challenge_finished');
+  });
+
+  sbx25_it('cierra automáticamente un reto vencido si recibe live_buy tardío y acota dividendos a exDate <= endsAt', async () => {
+    const t0 = '2026-02-01T10:00:00.000Z';
+    const endsAt = sbx25_computeLiveChallengeEndsAt(t0, 30); // 2026-03-03T10:00:00.000Z
+    const dayIso = (offsetDays: number) =>
+      new Date(Date.parse('2026-02-01T00:00:00.000Z') + offsetDays * 86_400_000).toISOString();
+
+    const vwrlCloses: Array<{ date: string; price: number }> = [];
+    const vwceCloses: Array<{ date: string; price: number }> = [];
+    for (let d = 0; d <= 45; d++) {
+      // Hasta día 30 (`endsAt`): VWRL = 100, VWCE = 100. Después del día 30: VWRL cae un 50 % a 50.
+      vwrlCloses.push({ date: dayIso(d), price: d <= 30 ? 100 : 50 });
+      vwceCloses.push({ date: dayIso(d), price: 100 });
+    }
+
+    const harness = sbx25_createLiveHarness({
+      initialNowIso: t0,
+      pricesByTicker: { VWRL: 100, VWCE: 100 },
+      dailyClosesByTicker: { VWRL: vwrlCloses, VWCE: vwceCloses },
+      dividendsByTicker: {
+        VWRL: [
+          { ticker: 'VWRL', exDate: '2026-02-20T00:00:00.000Z', amountPerShare: 2.0 }, // <= endsAt -> SÍ cobra
+          { ticker: 'VWRL', exDate: '2026-03-10T00:00:00.000Z', amountPerShare: 5.0 }, // > endsAt -> NO cobra
+        ],
+      },
+    });
+
+    const startRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_start', challengeId: 'live_1m', brokerId: 'myinvestor', creationKey: 'k-1m-div' },
+      },
+      harness.deps,
+    );
+    const portfolioId = (startRes.body as sbx25_LiveStartBody).portfolio.id;
+
+    // Compra 90 participaciones de VWRL en t0
+    const buyRes = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_buy', portfolioId, ticker: 'VWRL', shares: 90, idempotencyKey: 'b-vwrl' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(buyRes.status, 200);
+
+    // Saltamos a 15 días DESPUÉS de `endsAt` con precio desplomado a 50 €
+    harness.setNow(new Date(Date.parse(endsAt) + 15 * 86_400_000).toISOString());
+    harness.setQuotePrice('VWRL', 50);
+
+    // Un live_buy tardío cierra el reto congelado en endsAt y rechaza la orden con 409 challenge_finished
+    const lateOrder = await sbx25_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-u1',
+        query: {},
+        body: { action: 'live_buy', portfolioId, ticker: 'VWCE', shares: 1, idempotencyKey: 'late-vwce' },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(lateOrder.status, 409);
+    sbx25_assert.equal((lateOrder.body as { code: string }).code, 'challenge_finished');
+
+    const closedState = await sbx25_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-u1',
+        query: { action: 'live_state', portfolioId },
+      },
+      harness.deps,
+    );
+    sbx25_assert.equal(closedState.status, 200);
+    const body = closedState.body as sbx25_LiveStateBody;
+    sbx25_assert.equal(body.portfolio.status, 'finished');
+    sbx25_assert.equal(body.portfolio.finishedAt, endsAt);
+
+    // Solo cobró el dividendo de 2026-02-20 (90 × 2 = 180 € bruto, 145,80 € neto)
+    const dividends = body.operations.filter((op) => op.type === 'dividend');
+    sbx25_assert.equal(dividends.length, 1);
+    sbx25_assert.equal(dividends[0].exDate, '2026-02-20T00:00:00.000Z');
+
+    // Gracias al dividendo cobrado <= endsAt y a ignorar la caída de -50 % posterior a endsAt, supera a VWCE -> 3 estrellas
+    sbx25_assert.equal(body.result!.score.stars, 3);
+    sbx25_assert.ok(body.result!.userMetrics.finalValue > 10_100);
+  });
+});
+
+
 
 
