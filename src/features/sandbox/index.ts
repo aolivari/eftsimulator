@@ -5,6 +5,7 @@ export { SandboxGuestInvite } from './components/SandboxGuestInvite';
 export { SandboxCreateForm } from './components/SandboxCreateForm';
 export { SandboxHistoryPanel } from './components/SandboxHistoryPanel';
 export { SandboxMarketPanel } from './components/SandboxMarketPanel';
+export { SandboxResetModal } from './components/SandboxResetModal';
 
 export {
   sandboxService,
@@ -15,6 +16,7 @@ export {
   sellSandboxEtf,
   getSandboxQuotes,
   getSandboxComparison,
+  resetSandboxPortfolio,
   translateSandboxError,
 } from './services/sandboxService';
 export type {
@@ -38,6 +40,9 @@ export type {
   CreateSandboxPortfolioInput,
   BuySandboxEtfInput,
   SellSandboxEtfInput,
+  ResetSandboxPortfolioInput,
+  SandboxResetResponse,
+  SandboxResetModalProps,
   SandboxSectionId,
   SandboxPanelProps,
   SandboxPortfolioPanelProps,

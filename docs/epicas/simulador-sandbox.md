@@ -45,7 +45,7 @@ Fuera de esta épica: retos entre amigos, ranking público, órdenes pendientes 
 | SBX-14 | Pantalla "Mercado": comprar y vender | helium | SBX-12 | fusionada | — | [#52](https://github.com/aolivari/eftsimulator/pull/52) |
 | SBX-15 | Historial de operaciones | hydrogen | SBX-12 | fusionada | — | [#53](https://github.com/aolivari/eftsimulator/pull/53) |
 | SBX-16 | Gráfica: tu cartera frente al plan automático | helium | SBX-07, SBX-11, SBX-13 | fusionada | — | [#58](https://github.com/aolivari/eftsimulator/pull/58) |
-| SBX-17 | Reiniciar la cartera del sandbox | haiku | SBX-12 | pendiente | — | — |
+| SBX-17 | Reiniciar la cartera del sandbox | hydrogen | SBX-12 | fusionada | — | [#60](https://github.com/aolivari/eftsimulator/pull/60) |
 | SBX-18 | El sandbox pasa a ser la portada | helium | SBX-13, SBX-14 | fusionada | — | [#55](https://github.com/aolivari/eftsimulator/pull/55) |
 | SBX-19 | Instantánea de series históricas para la campaña | argon | — | fusionada | — | [#37](https://github.com/aolivari/eftsimulator/pull/37) |
 | SBX-20 | Niveles y puntuación de la campaña | carbon | SBX-08 | fusionada | — | [#49](https://github.com/aolivari/eftsimulator/pull/49) |
@@ -615,6 +615,10 @@ Completar cuando una historia fija una decisión que otra necesita.
   - **SBX-23** (*Pantalla de partida*): conecta mediante `renderPlayView` (contrato `CampanaPlayProps`: `{ snapshot, onSnapshotChange, onReload, onBackToMap, onFinished }`), usando `campanaService.buyCampaignAsset`, `sellCampaignAsset` y `advanceCampaignMonth` y el ticket compartido `SandboxOrderTicket` de `src/shared/ui`.
   - **SBX-24** (*Resultado del nivel*): conecta mediante `renderResultView` (contrato `CampanaResultProps`: `{ snapshot, result, onBackToMap, onReplayLevel, replaying }`) cuando `snapshot.portfolio.status === 'finished'` y `snapshot.result !== null`.
 
+### SBX-17 · Reiniciar la cartera del sandbox (`api/_sandbox/service.ts`, `src/features/sandbox/`)
+- **Endpoint (`POST /api/sandbox`, `action: 'reset' | 'archive'`)**: autentica por token `Bearer`, localiza la cartera `mode = 'sandbox'` con `status = 'active'` del usuario (o la indicada por `portfolioId` verificando pertenencia al usuario y `mode === 'sandbox'`) y actualiza su `status` a `'archived'` mediante `store.updatePortfolio` sin borrar la fila de `sandbox_portfolios` ni sus `sandbox_operations` (inmutabilidad SBX-09). Si ya estaba archivada o no hay cartera activa, responde de forma idempotente con `200` y `EmptyPortfolioSnapshot` (`portfolio: null`) más `archivedPortfolioId`, permitiendo dar de alta de inmediato una nueva cartera activa sin `409 active_portfolio_exists`.
+- **Cliente e interfaz (`sandboxService.resetSandboxPortfolio`, `SandboxResetModal`, `SandboxView`)**: `SandboxView` muestra un botón secundario discreto **"Reiniciar cartera"** en `ViewTemplate.Header` cuando hay cartera activa (respetando `renderHeaderActions` si se sobrescribe), abre `SandboxResetModal` (con `Modal` de `shared/ui`), explica que la cartera actual se archiva conservando el histórico, protege contra doble clic, muestra errores del servidor en español y limpia el `snapshot` a `null` al completar para volver directamente a `SandboxCreateForm`.
+
 ### SBX-23 · Pantalla de partida (`src/features/campana/components/CampanaPlayPanel.tsx`, `src/shared/ui/organisms/SandboxOrderTicket.tsx`)
 - **Componente y conexión**: `CampanaPlayPanel` implementa `CampanaPlayProps` (`{ snapshot, onSnapshotChange, onReload, onBackToMap, onFinished }`), se conecta como vista por defecto de partida activa en `CampanaView` (manteniendo `renderPlayView` como override opcional) y se reexporta desde `src/features/campana/index.ts`.
 - **Cabecera, progreso y avance temporal**: muestra únicamente metadatos públicos anónimos (`snapshot.level.publicTitle`, `publicDescription`, límite de caída de 2.ª estrella y bróker), indicador `Mes X de Y` con barra de progreso (`motion-reduce:transition-none`), botón `Volver al mapa de niveles` conservando la partida activa y controles de avance (`Avanzar 1 mes` con `months: 1`, `Avanzar 3 meses` con `months: 3` deshabilitado cuando quedan menos de 3 meses, y botón primario `Finalizar nivel` con `finish: true` al alcanzar `simulatedMonth === totalMonths` para disparar `onFinished` hacia SBX-24).
@@ -632,6 +636,7 @@ Completar cuando una historia fija una decisión que otra necesita.
 
 
 
+
 ## Registro de traspasos
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
@@ -641,11 +646,19 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/features/campana/types.ts`, `src/features/campana/components/CampanaResultPanel.tsx` (nuevo), `src/features/campana/components/CampanaLevelMap.tsx`, `src/features/campana/components/CampanaView.tsx`, `src/features/campana/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
 
+### 2026-12-22 · SBX-17 · hydrogen · en revisión
+- Hecho: añadida la acción `POST` `reset` (y alias `archive`) en `api/_sandbox/service.ts` y documentada en `api/sandbox.ts`, archivando la cartera `sandbox` activa (`status = 'archived'`) sin borrar filas ni `sandbox_operations` y devolviendo `EmptyPortfolioSnapshot` + `archivedPortfolioId` de forma idempotente. En `src/features/sandbox/` añadidos tipos (`ResetSandboxPortfolioInput`, `SandboxResetResponse`, `SandboxResetModalProps`), `resetSandboxPortfolio` en `sandboxService.ts`, el modal de confirmación `SandboxResetModal.tsx` (protección contra doble clic y errores en español) y el botón secundario **"Reiniciar cartera"** en la cabecera de `SandboxView.tsx` (respetando `renderHeaderActions`), reexportando todo desde `src/features/sandbox/index.ts`. Añadidos tests `sbx17_*` en `scripts/sandbox/sandbox.test.ts`.
+- Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-17". Tras archivar, `state` devuelve `portfolio: null` y `create` permite crear una nueva cartera activa inmediatamente sin `409 active_portfolio_exists`; `SBX-28` puede verificar el aislamiento de `portfolioId` ajeno y rechazo de carteras de campaña en `action: 'reset'`.
+- Pendiente o bloqueo: ninguno.
+- Archivos tocados: `api/_sandbox/service.ts`, `api/sandbox.ts`, `src/features/sandbox/types.ts`, `src/features/sandbox/services/sandboxService.ts`, `src/features/sandbox/components/SandboxResetModal.tsx` (nuevo), `src/features/sandbox/components/SandboxView.tsx`, `src/features/sandbox/index.ts`, `scripts/sandbox/sandbox.test.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
+
 ### 2026-12-22 · SBX-23 · helium · en revisión
 - Hecho: creado `src/features/campana/components/CampanaPlayPanel.tsx` (cabecera con progreso `Mes X de Y`, límite de caída y controles `Avanzar 1 mes` / `Avanzar 3 meses` / `Finalizar nivel`; tarjeta negra única `#0a0a0a`; gráfica base 100 Recharts hasta `simulatedMonth` con la rampa de `AGENTS.md` y leyenda interactiva; selector de clases anónimas y posiciones; movimientos por mes simulado sin año sintético; ticket compartido `SandboxOrderTicket` con previsualización `quoteBrokerBuy`/`quoteBrokerSell` e idempotencia), añadidas props opcionales retrocompatibles `priceLabel` y `priceDateLabel` en `src/shared/ui/organisms/SandboxOrderTicket.tsx`, y conectado `CampanaPlayPanel` en `CampanaView.tsx` e `index.ts`.
 - Decisiones que afectan a otras historias: ver "Contratos entre historias > SBX-23". `SandboxOrderTicket` mantiene compatibilidad total con `SandboxMarketPanel`; al pulsar `Finalizar nivel`, `CampanaPlayPanel` llama a `onFinished(res)` para pasar automáticamente a la vista de resultado (`SBX-24`).
 - Pendiente o bloqueo: ninguno.
 - Archivos tocados: `src/shared/ui/organisms/SandboxOrderTicket.tsx`, `src/features/campana/components/CampanaPlayPanel.tsx` (nuevo), `src/features/campana/components/CampanaView.tsx`, `src/features/campana/index.ts`, `docs/epicas/simulador-sandbox.md`, `AI_SUMMARY.md`.
+
 
 ### 2026-12-22 · SBX-16 · helium · en revisión
 - Hecho: implementado el reconstruido diario en servidor en `api/_sandbox/history.ts` (`createYahooDailyHistoryProvider`, `buildSandboxPortfolioComparison`) y expuesto en `/api/sandbox` bajo `action=comparison` (con alias `history`) en `api/_sandbox/service.ts` y `api/sandbox.ts`, inyectando `SandboxServiceDeps.history` para pruebas deterministas sin red. Añadidos los tipos compartidos en `src/types/sandbox.ts` y `src/features/sandbox/types.ts`, el cliente `getSandboxComparison()` en `src/features/sandbox/services/sandboxService.ts`, y el componente `src/features/sandbox/components/SandboxBenchmarkChart.tsx` conectado por defecto en `chartSlot` de `SandboxPortfolioPanel` desde `SandboxView.tsx` (reexportado en `src/features/sandbox/index.ts`). Añadida batería de tests `sbx16_*` en `scripts/sandbox/sandbox.test.ts` (equivalencia exacta a `0,00 €` replicando VWCE, serie multi-ETF, autenticación, cartera recién creada de 1 punto y precios faltantes).
