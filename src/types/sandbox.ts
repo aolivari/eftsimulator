@@ -42,6 +42,12 @@ export interface SandboxPortfolio {
   simulatedMonth: number | null;
   status: PortfolioStatus;
   createdAt: IsoDateTime;
+  /** Puntuación obtenida al finalizar un nivel o reto de campaña (`0..3`). */
+  stars?: CampaignStars | null;
+  /** Resumen persistido de criterios y valores de evaluación al cerrar la campaña. */
+  scoreSummary?: CampaignScoreResult | null;
+  /** Instante real de finalización del nivel o reto de campaña. */
+  finishedAt?: IsoDateTime | null;
 }
 
 export type OperationType = 'deposit' | 'buy' | 'sell' | 'fee' | 'custody' | 'dividend';
@@ -436,6 +442,205 @@ export interface CampaignLevelProgress<TId extends string = CampaignHistoryLevel
   bestStars: CampaignStars;
   /** `true` si el usuario ya obtuvo al menos 1 estrella en este nivel. */
   completed: boolean;
+}
+
+// ─── Campaña: API de la máquina del tiempo (SBX-21) ──────────────────────────
+
+/** Resumen de la partida activa de campaña para que el mapa (SBX-22) permita continuarla. */
+export interface CampaignActiveGameSummary {
+  portfolioId: string;
+  levelId: CampaignHistoryLevelId;
+  publicTitle: string;
+  brokerId: string;
+  simulatedMonth: number;
+  totalMonths: number;
+  createdAt: IsoDateTime;
+}
+
+/** Estado anónimo de una clase de activo en el mes actual de la máquina del tiempo. */
+export interface CampaignAssetSnapshot {
+  assetClass: AssetClass;
+  /** Ticker anónimo de campaña (p. ej. `CMP_GLOBAL_EQUITY`). Nunca el ticker real mientras esté activa. */
+  ticker: string;
+  label: string;
+  description: string;
+  /** Precio normalizado en base 100 (`Mes 1 = 100.0000`) en el `simulatedMonth` actual. */
+  currentPrice: EUR;
+  /** Precio normalizado del mes inmediatamente anterior (`null` en el Mes 1). */
+  previousPrice: EUR | null;
+  /** Variación porcentual acumulada desde el Mes 1 (`0` en el Mes 1). */
+  changeSinceStartPct: number;
+  /** Variación porcentual respecto al mes anterior (`null` en el Mes 1). */
+  changeMonthPct: number | null;
+}
+
+/** Punto mensual de precios normalizados base 100; solo contiene meses `1..simulatedMonth`. */
+export interface CampaignPricePoint {
+  month: number;
+  monthLabel: string;
+  /** Marca temporal sintética UTC (nunca la fecha histórica real mientras esté activa). */
+  date: IsoDateTime;
+  /** Mapa `ticker anónimo -> precio base 100` en ese mes. */
+  prices: Record<string, EUR>;
+}
+
+/** Punto mensual de valoración de la cartera del jugador hasta `simulatedMonth`. */
+export interface CampaignValuationPoint {
+  month: number;
+  monthLabel: string;
+  date: IsoDateTime;
+  value: EUR;
+  cash: EUR;
+  positionsValue: EUR;
+  totalDeposited: EUR;
+}
+
+/** Punto comparativo mensual revelado al finalizar el nivel (usuario vs plan automático). */
+export interface CampaignComparisonPoint {
+  month: number;
+  monthLabel: string;
+  /** Mes histórico real (`YYYY-MM`), revelado únicamente con `status === 'finished'`. */
+  realMonth: string;
+  date: IsoDateTime;
+  userValue: EUR;
+  benchmarkValue: EUR;
+  totalDeposited: EUR;
+}
+
+/** Hecho objetivo de una compra o venta ejecutada durante la partida, para el cierre educativo (SBX-24). */
+export interface CampaignTradeFact {
+  operationId: string;
+  type: 'buy' | 'sell';
+  month: number;
+  monthLabel: string;
+  realMonth: string;
+  ticker: string;
+  assetClass: AssetClass;
+  label: string;
+  proxyTicker: string;
+  shares: Shares;
+  price: EUR;
+  amount: EUR;
+  fee: EUR;
+  finalPrice: EUR;
+  priceChangeToEndPct: number;
+  nextMonthPrice: EUR | null;
+  priceChangeNextMonthPct: number | null;
+  /** Descripción neutral basada en hechos ocurridos, sin recomendaciones ni juicios. */
+  summary: string;
+}
+
+/** Resultado completo revelado exclusivamente cuando la partida alcanza `status === 'finished'`. */
+export interface CampaignFinishedResult {
+  score: CampaignScoreResult;
+  reveal: CampaignLevelRevealMeta;
+  benchmarkAssetClass: AssetClass;
+  benchmarkTicker: string;
+  benchmarkMetrics: {
+    totalReturn: number;
+    maxDrawdown: number;
+    fees: EUR;
+    custody: EUR;
+    finalValue: EUR;
+  };
+  userMetrics: {
+    totalReturn: number;
+    maxDrawdown: number;
+    fees: EUR;
+    custody: EUR;
+    estimatedTaxes: EUR;
+    finalValue: EUR;
+    netValue: EUR;
+  };
+  comparisonSeries: CampaignComparisonPoint[];
+  tradeFacts: CampaignTradeFact[];
+  finishedAt: IsoDateTime;
+}
+
+/** Instantánea completa de una partida de máquina del tiempo (activa o finalizada). */
+export interface CampaignStateSnapshot {
+  portfolio: SandboxPortfolio;
+  level: CampaignLevelPublicMeta;
+  simulatedMonth: number;
+  totalMonths: number;
+  monthLabel: string;
+  canAdvance: boolean;
+  canFinish: boolean;
+  assets: CampaignAssetSnapshot[];
+  priceHistory: CampaignPricePoint[];
+  valuationHistory: CampaignValuationPoint[];
+  operations: LedgerOperation[];
+  state: LedgerState;
+  valuation: {
+    positionsValue: EUR;
+    totalValue: EUR;
+    netValue: EUR;
+    missingPrices: string[];
+    asOf: IsoDateTime;
+  };
+  taxes: TaxEstimate;
+  taxNote: string;
+  deferredCustody: EUR;
+  /** `null` mientras la partida siga `active` o `archived`; presente solo con `status === 'finished'`. */
+  result: CampaignFinishedResult | null;
+}
+
+export interface CampaignLevelsResponseBody {
+  ok: true;
+  levels: CampaignLevelPublicMeta[];
+  progress: CampaignLevelProgress[];
+  bestStars: Partial<Record<string, CampaignStars>>;
+  totalStars: { earned: number; maxPossible: number };
+  nextUnlockedLevelId: CampaignHistoryLevelId | null;
+  activePortfolioId: string | null;
+  activeGame: CampaignActiveGameSummary | null;
+}
+
+export type CampaignStateResponseBody =
+  | ({ ok: true } & CampaignStateSnapshot)
+  | {
+      ok: true;
+      portfolio: null;
+      level: null;
+      simulatedMonth: null;
+      totalMonths: null;
+      monthLabel: null;
+      canAdvance: false;
+      canFinish: false;
+      assets: [];
+      priceHistory: [];
+      valuationHistory: [];
+      operations: [];
+      state: null;
+      valuation: null;
+      taxes: null;
+      taxNote: string;
+      deferredCustody: 0;
+      result: null;
+    };
+
+export interface CampaignStartResponseBody extends CampaignStateSnapshot {
+  ok: true;
+  created: boolean;
+}
+
+export interface CampaignOrderResponseBody extends CampaignStateSnapshot {
+  ok: true;
+  duplicate: boolean;
+  operation: BuyOperation | SellOperation;
+  priceInfo: {
+    ticker: string;
+    price: EUR;
+    currency: 'EUR';
+    month: number;
+    monthLabel: string;
+    priceAsOf: IsoDateTime;
+  };
+}
+
+export interface CampaignAdvanceResponseBody extends CampaignStateSnapshot {
+  ok: true;
+  finished: boolean;
 }
 
 // ─── Devengo al abrir y eventos corporativos (SBX-11) ────────────────────────

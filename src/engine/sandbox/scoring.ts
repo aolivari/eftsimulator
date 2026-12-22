@@ -52,6 +52,37 @@ export const CAMPAIGN_ASSET_LABELS: Readonly<Record<AssetClass, string>> = {
   cash: 'Monetario',
 };
 
+/** Tickers anónimos de la máquina del tiempo (máximo 20 caracteres para `sandbox_operations.ticker`). */
+export const CAMPAIGN_ASSET_TICKERS: Readonly<Record<AssetClass, string>> = {
+  global_equity: 'CMP_GLOBAL_EQUITY',
+  sp500: 'CMP_SP500',
+  tech: 'CMP_TECH',
+  bonds: 'CMP_BONDS',
+  gold: 'CMP_GOLD',
+  defensive_equity: 'CMP_DEFENSIVE_EQUITY',
+  cash: 'CMP_CASH',
+};
+
+/** Mapa inverso ticker anónimo de campaña -> clase de activo. */
+export const ASSET_CLASS_BY_CAMPAIGN_TICKER: Readonly<Record<string, AssetClass>> = Object.fromEntries(
+  Object.entries(CAMPAIGN_ASSET_TICKERS).map(([assetClass, ticker]) => [ticker, assetClass as AssetClass]),
+) as Readonly<Record<string, AssetClass>>;
+
+/** Devuelve el ticker anónimo de campaña correspondiente a una clase de activo. */
+export function getCampaignAssetTicker(assetClass: AssetClass): string {
+  return CAMPAIGN_ASSET_TICKERS[assetClass];
+}
+
+/** Devuelve la clase de activo asociada a un ticker anónimo de campaña, o `undefined`. */
+export function getAssetClassFromCampaignTicker(ticker: string): AssetClass | undefined {
+  return ASSET_CLASS_BY_CAMPAIGN_TICKER[ticker.trim().toUpperCase()];
+}
+
+/** Comprueba si un ticker corresponde a uno de los instrumentos anónimos de campaña (`CMP_*`). */
+export function isCampaignAssetTicker(ticker: string): boolean {
+  return getAssetClassFromCampaignTicker(ticker) !== undefined;
+}
+
 /** Definiciones públicas canónicas de las 7 clases de activo para niveles y retos de campaña. */
 export const CAMPAIGN_ASSET_OPTIONS: Readonly<Record<AssetClass, CampaignAssetOption>> = {
   global_equity: {

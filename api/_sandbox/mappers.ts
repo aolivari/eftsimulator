@@ -2,6 +2,8 @@
 // de dominio de `src/types/sandbox.ts`, más serialización al formato JSONB de las RPC de SBX-09.
 import { roundEur, roundShares } from '../../src/engine/sandbox/ledger.js';
 import type {
+  CampaignScoreResult,
+  CampaignStars,
   IsoDateTime,
   LedgerOperation,
   OperationType,
@@ -20,6 +22,9 @@ export interface SandboxPortfolioRow {
   level: string | null;
   simulated_month: number | string | null;
   status: PortfolioStatus;
+  stars?: number | null;
+  score_summary?: CampaignScoreResult | null;
+  finished_at?: string | null;
   creation_key: string;
   created_at: string;
   updated_at?: string;
@@ -89,22 +94,34 @@ function toIsoUtc(raw: string, field: string): IsoDateTime {
 
 /** Convierte una fila de `sandbox_portfolios` a `SandboxPortfolio` + su `creationKey`. */
 export function mapPortfolioRow(row: SandboxPortfolioRow): { portfolio: SandboxPortfolio; creationKey: string } {
+  const portfolio: SandboxPortfolio = {
+    id: row.id,
+    userId: row.user_id,
+    mode: row.mode,
+    brokerId: row.broker_id,
+    initialCapital: roundEur(toNumber(row.initial_capital, 'initial_capital')),
+    monthlyContribution: roundEur(toNumber(row.monthly_contribution, 'monthly_contribution')),
+    level: row.level ?? null,
+    simulatedMonth: row.simulated_month === null || row.simulated_month === undefined
+      ? null
+      : Number(row.simulated_month),
+    status: row.status,
+    createdAt: toIsoUtc(row.created_at, 'created_at'),
+  };
+
+  if (row.stars !== undefined && row.stars !== null) {
+    portfolio.stars = Number(row.stars) as CampaignStars;
+  }
+  if (row.score_summary !== undefined && row.score_summary !== null) {
+    portfolio.scoreSummary = row.score_summary;
+  }
+  if (row.finished_at !== undefined && row.finished_at !== null) {
+    portfolio.finishedAt = toIsoUtc(row.finished_at, 'finished_at');
+  }
+
   return {
     creationKey: row.creation_key,
-    portfolio: {
-      id: row.id,
-      userId: row.user_id,
-      mode: row.mode,
-      brokerId: row.broker_id,
-      initialCapital: roundEur(toNumber(row.initial_capital, 'initial_capital')),
-      monthlyContribution: roundEur(toNumber(row.monthly_contribution, 'monthly_contribution')),
-      level: row.level ?? null,
-      simulatedMonth: row.simulated_month === null || row.simulated_month === undefined
-        ? null
-        : Number(row.simulated_month),
-      status: row.status,
-      createdAt: toIsoUtc(row.created_at, 'created_at'),
-    },
+    portfolio,
   };
 }
 

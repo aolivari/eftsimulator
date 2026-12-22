@@ -3957,3 +3957,734 @@ describe('SBX-11 · Devengo al abrir: aportaciones, custodia y dividendos', () =
     assert.equal(body.state.cash, 60.96); // 81,00 - 20,04
   });
 });
+
+// ─── SBX-21 · API de la máquina del tiempo ────────────────────────────────────
+import { describe as sbx21_describe, it as sbx21_it } from 'node:test';
+import sbx21_assert from 'node:assert/strict';
+import type {
+  SandboxServiceDeps as sbx21_SandboxServiceDeps,
+} from '../../api/_sandbox/service.ts';
+import type {
+  SandboxStore as sbx21_SandboxStore,
+  PortfolioRecord as sbx21_PortfolioRecord,
+  UpdatePortfolioInput as sbx21_UpdatePortfolioInput,
+  CreatePortfolioRpcInput as sbx21_CreatePortfolioRpcInput,
+  AppendOperationsRpcInput as sbx21_AppendOperationsRpcInput,
+} from '../../api/_sandbox/store.ts';
+import type {
+  SandboxPortfolioRow as sbx21_SandboxPortfolioRow,
+  SandboxOperationRow as sbx21_SandboxOperationRow,
+} from '../../api/_sandbox/mappers.ts';
+import type {
+  CampaignAdvanceResponseBody as sbx21_CampaignAdvanceResponseBody,
+  CampaignLevelsResponseBody as sbx21_CampaignLevelsResponseBody,
+  CampaignOrderResponseBody as sbx21_CampaignOrderResponseBody,
+  CampaignStartResponseBody as sbx21_CampaignStartResponseBody,
+  CampaignStateSnapshot as sbx21_CampaignStateSnapshot,
+} from '../../src/types/sandbox.ts';
+
+const sbx21_serviceMod = await import('../../api/_sandbox/service.ts');
+const sbx21_mappersMod = await import('../../api/_sandbox/mappers.ts');
+const sbx21_quotesMod = await import('../../api/_sandbox/quotes.ts');
+const sbx21_timeMachineMod = await import('../../api/_campaign/timeMachine.ts');
+const sbx21_levelsMod = await import('../../api/_campaign/levels.ts');
+const sbx21_ledgerMod = await import('../../src/engine/sandbox/ledger.ts');
+
+function sbx21_createMemoryStore(tokens: Record<string, string>): {
+  store: sbx21_SandboxStore;
+  portfolios: Map<string, sbx21_SandboxPortfolioRow>;
+  operations: sbx21_SandboxOperationRow[];
+} {
+  let seq = 1;
+  const portfolios = new Map<string, sbx21_SandboxPortfolioRow>();
+  const operations: sbx21_SandboxOperationRow[] = [];
+
+  const cashOf = (portfolioId: string): number =>
+    operations
+      .filter((op) => op.portfolio_id === portfolioId)
+      .reduce((sum, op) => {
+        const amt = Number(op.amount);
+        const fee = Number(op.fee);
+        if (op.type === 'deposit') return sum + amt;
+        if (op.type === 'buy') return sum - (amt + fee);
+        if (op.type === 'sell') return sum + amt - fee;
+        if (op.type === 'fee' || op.type === 'custody') return sum - amt;
+        return sum + Number(op.net_amount ?? 0);
+      }, 0);
+
+  const sharesOf = (portfolioId: string, ticker: string): number =>
+    operations
+      .filter((op) => op.portfolio_id === portfolioId && op.ticker === ticker)
+      .reduce((sum, op) => {
+        const sh = Number(op.shares ?? 0);
+        return op.type === 'buy' ? sum + sh : op.type === 'sell' ? sum - sh : sum;
+      }, 0);
+
+  const store: sbx21_SandboxStore = {
+    async verifyAccessToken(token) {
+      const userId = tokens[token];
+      return userId ? { userId } : null;
+    },
+
+    async findActivePortfolio(userId, mode) {
+      const matches = [...portfolios.values()]
+        .filter((p) => p.user_id === userId && p.mode === mode && p.status === 'active')
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      return matches[0] ? sbx21_mappersMod.mapPortfolioRow(matches[0]) : null;
+    },
+
+    async listPortfolios(userId, mode): Promise<sbx21_PortfolioRecord[]> {
+      return [...portfolios.values()]
+        .filter((p) => p.user_id === userId && p.mode === mode)
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+        .map((r) => sbx21_mappersMod.mapPortfolioRow(r));
+    },
+
+    async findPortfolioById(userId, portfolioId) {
+      const row = portfolios.get(portfolioId);
+      if (!row || row.user_id !== userId) return null;
+      return sbx21_mappersMod.mapPortfolioRow(row);
+    },
+
+    async findPortfolioByCreationKey(userId, creationKey) {
+      const row = [...portfolios.values()].find(
+        (p) => p.user_id === userId && p.creation_key === creationKey,
+      );
+      return row ? sbx21_mappersMod.mapPortfolioRow(row) : null;
+    },
+
+    async listOperations(userId, portfolioId) {
+      const rows = operations.filter((op) => op.user_id === userId && op.portfolio_id === portfolioId);
+      return sbx21_mappersMod.sortOperationRows(rows).map(sbx21_mappersMod.mapOperationRow);
+    },
+
+    async createPortfolio(input: sbx21_CreatePortfolioRpcInput) {
+      const existing = [...portfolios.values()].find(
+        (p) => p.user_id === input.userId && p.creation_key === input.creationKey,
+      );
+      if (existing) {
+        return { ok: true, portfolioId: existing.id, created: false };
+      }
+      const id = `cmp-pf-${seq++}`;
+      const now = new Date(Date.UTC(2026, 11, 21, 10, 0, seq)).toISOString();
+      portfolios.set(id, {
+        id,
+        user_id: input.userId,
+        mode: input.mode,
+        broker_id: input.brokerId,
+        initial_capital: input.initialCapital,
+        monthly_contribution: input.monthlyContribution,
+        level: input.level ?? null,
+        simulated_month: input.simulatedMonth ?? null,
+        status: 'active',
+        stars: null,
+        score_summary: null,
+        finished_at: null,
+        creation_key: input.creationKey,
+        created_at: now,
+        updated_at: now,
+      });
+      if (input.initialCapital > 0) {
+        operations.push({
+          id: `cmp-op-${seq++}`,
+          portfolio_id: id,
+          user_id: input.userId,
+          type: 'deposit',
+          executed_at: input.startedAt,
+          idempotency_key: 'initial-deposit',
+          ticker: null,
+          shares: null,
+          price: null,
+          amount: input.initialCapital,
+          fee: 0,
+          withholding: null,
+          net_amount: null,
+          ex_date: null,
+          created_at: now,
+        });
+      }
+      return { ok: true, portfolioId: id, created: true };
+    },
+
+    async appendOperations(input: sbx21_AppendOperationsRpcInput) {
+      const pf = portfolios.get(input.portfolioId);
+      if (!pf || pf.user_id !== input.userId) {
+        return { ok: false, code: 'portfolio_not_found', reason: 'La cartera no existe.', idempotencyKey: null };
+      }
+      if (pf.status !== 'active') {
+        return { ok: false, code: 'portfolio_not_active', reason: 'La cartera está cerrada.', idempotencyKey: null };
+      }
+
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+      const pendingRows: sbx21_SandboxOperationRow[] = [];
+
+      for (const op of input.operations) {
+        const rpc = sbx21_mappersMod.toRpcOperationPayload(op);
+        if (rpc.ticker && rpc.ticker.length > 20) {
+          return {
+            ok: false,
+            code: 'invalid_operation',
+            reason: `Ticker demasiado largo para la BD (${rpc.ticker}).`,
+            idempotencyKey: rpc.idempotencyKey,
+          };
+        }
+        const dup =
+          operations.some((r) => r.portfolio_id === input.portfolioId && r.idempotency_key === rpc.idempotencyKey) ||
+          pendingRows.some((r) => r.idempotency_key === rpc.idempotencyKey);
+        if (dup) {
+          duplicates.push(rpc.idempotencyKey);
+          continue;
+        }
+        const rowId = `cmp-op-${seq++}`;
+        const rowCreated = new Date(Date.UTC(2026, 11, 21, 10, 0, seq)).toISOString();
+        pendingRows.push({
+          id: rowId,
+          portfolio_id: input.portfolioId,
+          user_id: input.userId,
+          type: rpc.type,
+          executed_at: rpc.executedAt,
+          idempotency_key: rpc.idempotencyKey,
+          ticker: rpc.ticker ?? null,
+          shares: rpc.shares ?? null,
+          price: rpc.price ?? null,
+          amount: rpc.amount,
+          fee: rpc.fee ?? 0,
+          withholding: rpc.withholding ?? null,
+          net_amount: rpc.netAmount ?? null,
+          ex_date: rpc.exDate ?? null,
+          created_at: rowCreated,
+        });
+        inserted.push({ id: rowId, idempotencyKey: rpc.idempotencyKey });
+      }
+
+      operations.push(...pendingRows);
+      const finalCash = Math.round(cashOf(input.portfolioId) * 100) / 100;
+      if (finalCash < -1e-9) {
+        for (const row of pendingRows) {
+          const idx = operations.indexOf(row);
+          if (idx >= 0) operations.splice(idx, 1);
+        }
+        return {
+          ok: false,
+          code: 'insufficient_cash',
+          reason: 'No hay efectivo suficiente.',
+          idempotencyKey: null,
+        };
+      }
+      for (const row of pendingRows) {
+        if (row.type === 'sell' && row.ticker && sharesOf(input.portfolioId, row.ticker) < -1e-9) {
+          for (const r of pendingRows) {
+            const idx = operations.indexOf(r);
+            if (idx >= 0) operations.splice(idx, 1);
+          }
+          return {
+            ok: false,
+            code: 'insufficient_shares',
+            reason: 'No tienes tantas participaciones.',
+            idempotencyKey: row.idempotency_key,
+          };
+        }
+      }
+
+      return { ok: true, cash: finalCash, inserted, duplicates };
+    },
+
+    async updatePortfolio(input: sbx21_UpdatePortfolioInput) {
+      const pf = portfolios.get(input.portfolioId);
+      if (!pf || pf.user_id !== input.userId) return null;
+      if (input.simulatedMonth !== undefined) pf.simulated_month = input.simulatedMonth;
+      if (input.status !== undefined) pf.status = input.status;
+      if (input.stars !== undefined) pf.stars = input.stars;
+      if (input.scoreSummary !== undefined) pf.score_summary = input.scoreSummary;
+      if (input.finishedAt !== undefined) pf.finished_at = input.finishedAt;
+      pf.updated_at = new Date(Date.UTC(2026, 11, 21, 10, 0, seq++)).toISOString();
+      return sbx21_mappersMod.mapPortfolioRow(pf);
+    },
+  };
+
+  return { store, portfolios, operations };
+}
+
+const sbx21_noopQuotes = sbx21_quotesMod.createYahooQuoteProvider(async () => null);
+
+async function sbx21_callApi(
+  store: sbx21_SandboxStore,
+  method: 'GET' | 'POST',
+  token: string,
+  bodyOrQuery: Record<string, unknown>,
+  depsExtra: Partial<sbx21_SandboxServiceDeps> = {},
+) {
+  const query: Record<string, string> = {};
+  if (method === 'GET') {
+    for (const [k, v] of Object.entries(bodyOrQuery)) {
+      if (v !== undefined && v !== null) query[k] = String(v);
+    }
+  }
+  return sbx21_serviceMod.handleSandboxRequest(
+    {
+      method,
+      authorizationHeader: `Bearer ${token}`,
+      query,
+      body: method === 'POST' ? bodyOrQuery : undefined,
+    },
+    {
+      store,
+      quotes: sbx21_noopQuotes,
+      now: () => '2026-12-21T12:00:00.000Z',
+      ...depsExtra,
+    },
+  );
+}
+
+sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
+  sbx21_it('lista niveles públicos, bloquea niveles cerrados (403 level_locked) y archiva partida previa al empezar otra', async () => {
+    const { store, portfolios } = sbx21_createMemoryStore({ 'tok-lucia': 'user-lucia' });
+
+    const levelsRes = await sbx21_callApi(store, 'GET', 'tok-lucia', { action: 'campaign_levels' });
+    sbx21_assert.equal(levelsRes.status, 200);
+    const levelsBody = levelsRes.body as sbx21_CampaignLevelsResponseBody;
+    sbx21_assert.equal(levelsBody.levels.length, 5);
+    sbx21_assert.equal(levelsBody.progress[0].unlocked, true);
+    sbx21_assert.equal(levelsBody.progress[1].unlocked, false);
+    sbx21_assert.equal(levelsBody.activePortfolioId, null);
+    sbx21_assert.equal(levelsBody.activeGame, null);
+    sbx21_assert.equal(levelsBody.totalStars.earned, 0);
+    for (const lvl of levelsBody.levels) {
+      sbx21_assert.equal('startMonth' in lvl, false);
+      sbx21_assert.equal('endMonth' in lvl, false);
+      sbx21_assert.equal('reveal' in lvl, false);
+    }
+
+    // Nivel 2 bloqueado de inicio
+    const lockedRes = await sbx21_callApi(store, 'POST', 'tok-lucia', {
+      action: 'campaign_start',
+      levelId: '2011',
+      creationKey: 'start-2011-locked',
+    });
+    sbx21_assert.equal(lockedRes.status, 403);
+    sbx21_assert.equal((lockedRes.body as { code: string }).code, 'level_locked');
+
+    // GET prohibido en campaign_start
+    const getStart = await sbx21_callApi(store, 'GET', 'tok-lucia', {
+      action: 'campaign_start',
+      levelId: '2008',
+      creationKey: 'start-get',
+    });
+    sbx21_assert.equal(getStart.status, 405);
+
+    // Inicia Nivel 1 (ignora importes arbitrarios, impone 10.000 € + 300 €/mes)
+    const start1 = await sbx21_callApi(store, 'POST', 'tok-lucia', {
+      action: 'campaign_start',
+      levelId: '2008',
+      brokerId: 'myinvestor',
+      initialCapital: 999999,
+      monthlyContribution: 0,
+      creationKey: 'run-2008-1',
+    });
+    sbx21_assert.equal(start1.status, 201);
+    const start1Body = start1.body as sbx21_CampaignStartResponseBody;
+    sbx21_assert.equal(start1Body.created, true);
+    sbx21_assert.equal(start1Body.portfolio.initialCapital, 10_000);
+    sbx21_assert.equal(start1Body.portfolio.monthlyContribution, 300);
+    sbx21_assert.equal(start1Body.simulatedMonth, 1);
+    sbx21_assert.equal(start1Body.state.cash, 10_000);
+
+    // Idempotencia con misma creationKey
+    const start1Dup = await sbx21_callApi(store, 'POST', 'tok-lucia', {
+      action: 'campaign_start',
+      levelId: '2008',
+      creationKey: 'run-2008-1',
+    });
+    sbx21_assert.equal(start1Dup.status, 200);
+    sbx21_assert.equal((start1Dup.body as sbx21_CampaignStartResponseBody).created, false);
+    sbx21_assert.equal((start1Dup.body as sbx21_CampaignStartResponseBody).portfolio.id, start1Body.portfolio.id);
+
+    // Iniciar otra partida archiva la anterior
+    const start2 = await sbx21_callApi(store, 'POST', 'tok-lucia', {
+      action: 'campaign_start',
+      levelId: '2008',
+      creationKey: 'run-2008-2',
+    });
+    sbx21_assert.equal(start2.status, 201);
+    const start2Body = start2.body as sbx21_CampaignStartResponseBody;
+    sbx21_assert.notEqual(start2Body.portfolio.id, start1Body.portfolio.id);
+    sbx21_assert.equal(portfolios.get(start1Body.portfolio.id)?.status, 'archived');
+    sbx21_assert.equal(portfolios.get(start2Body.portfolio.id)?.status, 'active');
+
+    // La partida archivada tampoco revela el secreto
+    const archivedState = await sbx21_callApi(store, 'GET', 'tok-lucia', {
+      action: 'campaign_state',
+      portfolioId: start1Body.portfolio.id,
+    });
+    sbx21_assert.equal(archivedState.status, 200);
+    sbx21_assert.equal((archivedState.body as sbx21_CampaignStateSnapshot).result, null);
+
+    const levelsAfter = await sbx21_callApi(store, 'GET', 'tok-lucia', { action: 'campaign_levels' });
+    const levelsAfterBody = levelsAfter.body as sbx21_CampaignLevelsResponseBody;
+    sbx21_assert.equal(levelsAfterBody.activePortfolioId, start2Body.portfolio.id);
+    sbx21_assert.equal(levelsAfterBody.activeGame?.simulatedMonth, 1);
+  });
+
+  sbx21_it('oculta estrictamente meses futuros, fechas reales y tickers reales mientras status === active y normaliza base 100', async () => {
+    const { store } = sbx21_createMemoryStore({ 'tok-eva': 'user-eva' });
+    const dataset = sbx21_timeMachineMod.loadCampaignSeriesDataset();
+    const levelDef = sbx21_levelsMod.getCampaignHistoryLevel('2008')!;
+    const idxStart = dataset.meses.indexOf(levelDef.startMonth);
+
+    const startRes = await sbx21_callApi(store, 'POST', 'tok-eva', {
+      action: 'campaign_start',
+      levelId: '2008',
+      creationKey: 'hide-check-1',
+    });
+    const body1 = startRes.body as sbx21_CampaignStartResponseBody;
+
+    sbx21_assert.equal(body1.simulatedMonth, 1);
+    sbx21_assert.equal(body1.monthLabel, 'Mes 1');
+    sbx21_assert.equal(body1.priceHistory.length, 1);
+    sbx21_assert.equal(body1.valuationHistory.length, 1);
+    sbx21_assert.equal(body1.result, null);
+    for (const asset of body1.assets) {
+      sbx21_assert.equal(asset.currentPrice, 100);
+      sbx21_assert.equal(asset.previousPrice, null);
+      sbx21_assert.match(asset.ticker, /^CMP_/);
+    }
+
+    // Compra en Mes 1 y avance a Mes 4 (+3 meses)
+    await sbx21_callApi(store, 'POST', 'tok-eva', {
+      action: 'campaign_buy',
+      portfolioId: body1.portfolio.id,
+      ticker: 'CMP_GLOBAL_EQUITY',
+      budget: 5000,
+      idempotencyKey: 'buy-m1-eq',
+    });
+    const advRes = await sbx21_callApi(store, 'POST', 'tok-eva', {
+      action: 'campaign_advance',
+      portfolioId: body1.portfolio.id,
+      months: 3,
+    });
+    sbx21_assert.equal(advRes.status, 200);
+    const body4 = advRes.body as sbx21_CampaignAdvanceResponseBody;
+
+    sbx21_assert.equal(body4.simulatedMonth, 4);
+    sbx21_assert.equal(body4.priceHistory.length, 4);
+    sbx21_assert.equal(body4.valuationHistory.length, 4);
+    sbx21_assert.equal(body4.result, null);
+
+    // Verifica fórmula round4(100 * raw[m] / raw[0]) en Mes 4
+    const rawGlobal0 = dataset.series.global_equity.preciosEur[idxStart]!;
+    const rawGlobal3 = dataset.series.global_equity.preciosEur[idxStart + 3]!;
+    const expectedM4 = sbx21_ledgerMod.roundShares((100 * rawGlobal3) / rawGlobal0);
+    sbx21_assert.equal(body4.priceHistory[3].prices.CMP_GLOBAL_EQUITY, expectedM4);
+
+    // Ningún campo JSON en active contiene meses reales (2008-03..2009-12), tickers reales ni contexto histórico
+    const serialized = JSON.stringify(body4);
+    for (const forbidden of ['2008-03', '2008-04', '2008-05', '2008-06', '2009-12', 'ACWI', 'SPY', 'QQQ', 'AGG', 'GLD', 'XLP', 'BIL', 'Lehman', 'Crisis financiera']) {
+      sbx21_assert.equal(serialized.includes(forbidden), false, `No debe filtrar ${forbidden} estando active`);
+    }
+    for (const op of body4.operations) {
+      sbx21_assert.ok(op.executedAt.startsWith('2000-'), `Fecha sintética esperada, recibido ${op.executedAt}`);
+    }
+  });
+
+  sbx21_it('prohíbe retroceder, valida órdenes y avanza 1 y 3 meses con aportaciones de 300 € sin duplicados ni efectivo negativo en custodia', async () => {
+    const { store } = sbx21_createMemoryStore({ 'tok-marc': 'user-marc' });
+
+    // Usa ing_inactive (4,84 € de custodia trimestral por ETF en cartera si hay posición abierta)
+    const startRes = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_start',
+      levelId: '2008',
+      brokerId: 'ing_inactive',
+      creationKey: 'adv-custody-1',
+    });
+    const pfId = (startRes.body as sbx21_CampaignStartResponseBody).portfolio.id;
+
+    // Rechaza tickers reales
+    const realTickerRes = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      ticker: 'ACWI',
+      budget: 1000,
+      idempotencyKey: 'bad-real-ticker',
+    });
+    sbx21_assert.equal(realTickerRes.status, 400);
+    sbx21_assert.equal((realTickerRes.body as { code: string }).code, 'unknown_ticker');
+
+    // Prohibido retroceder o usar pasos distintos de 1 o 3
+    for (const badMonths of [-1, 0, 2, 4, -3]) {
+      const badAdv = await sbx21_callApi(store, 'POST', 'tok-marc', {
+        action: 'campaign_advance',
+        portfolioId: pfId,
+        months: badMonths,
+      });
+      sbx21_assert.equal(badAdv.status, 400);
+      sbx21_assert.equal((badAdv.body as { code: string }).code, 'invalid_advance');
+    }
+
+    // Prohibido finalizar antes del último mes
+    const earlyFinish = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      finish: true,
+    });
+    sbx21_assert.equal(earlyFinish.status, 400);
+
+    // Mes 1: invierte casi todo el efectivo (deja pocos céntimos)
+    const buyM1 = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      assetClass: 'bonds',
+      budget: 10_000,
+      idempotencyKey: 'm1-bonds-all',
+    });
+    sbx21_assert.equal(buyM1.status, 200);
+    // Reintento idempotente de compra
+    const buyM1Dup = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      ticker: 'CMP_BONDS',
+      budget: 10_000,
+      idempotencyKey: 'm1-bonds-all',
+    });
+    sbx21_assert.equal(buyM1Dup.status, 200);
+    sbx21_assert.equal((buyM1Dup.body as sbx21_CampaignOrderResponseBody).duplicate, true);
+
+    // Avanza +1 mes (Mes 1 -> Mes 2, +300 €) e invierte todo el ingreso
+    const adv2 = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      months: 1,
+    });
+    sbx21_assert.equal((adv2.body as sbx21_CampaignAdvanceResponseBody).simulatedMonth, 2);
+    await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      assetClass: 'bonds',
+      budget: 300,
+      idempotencyKey: 'm2-bonds-all',
+    });
+
+    // Avanza +1 mes (Mes 2 -> Mes 3, +300 €) e invierte todo el ingreso dejando < 4,84 € de efectivo
+    await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      months: 1,
+    });
+    const buyM3 = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      assetClass: 'bonds',
+      budget: 298,
+      idempotencyKey: 'm3-bonds-all',
+    });
+    const cashBeforeQ1Close = (buyM3.body as sbx21_CampaignOrderResponseBody).state.cash;
+    sbx21_assert.ok(
+      cashBeforeQ1Close > 0 && cashBeforeQ1Close < 4.84,
+      `Efectivo esperado en (0, 4,84), obtenido ${cashBeforeQ1Close}`,
+    );
+
+    // Avanza +3 meses (Mes 3 -> Mes 6): cierra 2000-Q1 con limitCustodyToCash y añade m4, m5, m6
+    const adv6 = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      months: 3,
+    });
+    sbx21_assert.equal(adv6.status, 200);
+    const body6 = adv6.body as sbx21_CampaignAdvanceResponseBody;
+    sbx21_assert.equal(body6.simulatedMonth, 6);
+
+    const depositKeys = body6.operations.filter((op) => op.type === 'deposit').map((op) => op.idempotencyKey);
+    sbx21_assert.deepEqual(depositKeys, [
+      'initial-deposit',
+      'campaign-deposit:m2',
+      'campaign-deposit:m3',
+      'campaign-deposit:m4',
+      'campaign-deposit:m5',
+      'campaign-deposit:m6',
+    ]);
+    sbx21_assert.equal(body6.state.totalDeposited, 11_500);
+    sbx21_assert.ok(body6.state.cash >= 0);
+
+    const q1Custody = body6.operations.find((op) => op.idempotencyKey === 'custody:2000-Q1');
+    sbx21_assert.ok(q1Custody, 'Debe registrar la custodia de 2000-Q1');
+    sbx21_assert.equal(q1Custody.amount, cashBeforeQ1Close);
+    sbx21_assert.ok(body6.deferredCustody > 0, 'El resto impagado de custodia debe quedar aplazado');
+
+    // Al avanzar +3 meses más (Mes 6 -> Mes 9), los 900 € de m4..m6 permiten cobrar Q2 + aplazado
+    const adv9 = await sbx21_callApi(store, 'POST', 'tok-marc', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      months: 3,
+    });
+    const body9 = adv9.body as sbx21_CampaignAdvanceResponseBody;
+    const q2Custody = body9.operations.find((op) => op.idempotencyKey === 'custody:2000-Q2');
+    sbx21_assert.ok(q2Custody);
+    sbx21_assert.equal(body9.deferredCustody, 0);
+  });
+
+  sbx21_it('cierra el nivel en totalMonths, calcula estrellas, revela periodo/instrumentos/hechos, desbloquea Nivel 2 y bloquea operaciones tras finished', async () => {
+    const { store } = sbx21_createMemoryStore({ 'tok-nora': 'user-nora' });
+
+    // Partida 1 (2008): compra oro en Mes 1 y bonos después -> baja caída y supera al plan automático -> 3 estrellas
+    const startRes = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_start',
+      levelId: '2008',
+      brokerId: 'myinvestor',
+      creationKey: 'win-2008-3stars',
+    });
+    const pfId = (startRes.body as sbx21_CampaignStartResponseBody).portfolio.id;
+
+    await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      ticker: 'CMP_GOLD',
+      budget: 10_000,
+      idempotencyKey: 'buy-gold-m1',
+    });
+
+    // Avanza de 3 en 3 hasta topar con Mes 22 (totalMonths = 22)
+    for (let step = 0; step < 7; step++) {
+      const r = await sbx21_callApi(store, 'POST', 'tok-nora', {
+        action: 'campaign_advance',
+        portfolioId: pfId,
+        months: 3,
+      });
+      sbx21_assert.equal(r.status, 200);
+    }
+
+    const at22 = await sbx21_callApi(store, 'GET', 'tok-nora', {
+      action: 'campaign_state',
+      portfolioId: pfId,
+    });
+    const body22 = at22.body as sbx21_CampaignStateSnapshot;
+    sbx21_assert.equal(body22.simulatedMonth, 22);
+    sbx21_assert.equal(body22.canAdvance, false);
+    sbx21_assert.equal(body22.canFinish, true);
+    sbx21_assert.equal(body22.result, null);
+
+    // Vende una pequeña parte de oro en el último mes para verificar hecho objetivo de venta
+    const sellM22 = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_sell',
+      portfolioId: pfId,
+      ticker: 'CMP_GOLD',
+      shares: 10,
+      idempotencyKey: 'sell-gold-m22',
+    });
+    sbx21_assert.equal(sellM22.status, 200);
+
+    // Finaliza la partida en Mes 22
+    const finishRes = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      finish: true,
+    });
+    sbx21_assert.equal(finishRes.status, 200);
+    const finBody = finishRes.body as sbx21_CampaignAdvanceResponseBody;
+    sbx21_assert.equal(finBody.finished, true);
+    sbx21_assert.equal(finBody.portfolio.status, 'finished');
+    sbx21_assert.equal(finBody.portfolio.stars, 3);
+    sbx21_assert.ok(finBody.result);
+    sbx21_assert.equal(finBody.result.score.stars, 3);
+    sbx21_assert.equal(finBody.result.score.criteria.completed, true);
+    sbx21_assert.equal(finBody.result.score.criteria.withinDrawdownLimit, true);
+    sbx21_assert.equal(finBody.result.score.criteria.beatBenchmark, true);
+    sbx21_assert.equal(finBody.result.reveal.startMonth, '2008-03');
+    sbx21_assert.equal(finBody.result.reveal.endMonth, '2009-12');
+    sbx21_assert.equal(finBody.result.reveal.historicalTitle, 'Crisis financiera global');
+    sbx21_assert.ok(finBody.result.reveal.revealedInstruments.some((i) => i.proxyTicker === 'ACWI'));
+    sbx21_assert.equal(finBody.result.comparisonSeries.length, 22);
+    sbx21_assert.equal(finBody.result.tradeFacts.length, 2);
+    sbx21_assert.equal(finBody.result.tradeFacts[0].type, 'buy');
+    sbx21_assert.equal(finBody.result.tradeFacts[0].proxyTicker, 'GLD');
+    sbx21_assert.equal(finBody.result.tradeFacts[1].type, 'sell');
+
+    // Bloqueo tras finished: no admite nuevas compras, ventas ni avances
+    const buyAfterFinish = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_buy',
+      portfolioId: pfId,
+      ticker: 'CMP_CASH',
+      budget: 100,
+      idempotencyKey: 'after-finish-buy',
+    });
+    sbx21_assert.equal(buyAfterFinish.status, 409);
+    sbx21_assert.equal((buyAfterFinish.body as { code: string }).code, 'portfolio_not_active');
+
+    const advAfterFinish = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_advance',
+      portfolioId: pfId,
+      months: 1,
+    });
+    sbx21_assert.equal(advAfterFinish.status, 409);
+
+    // Verifica que Nivel 2 ('2011') quedó desbloqueado y Nivel 3 ('2013-2017') sigue cerrado
+    const levelsRes = await sbx21_callApi(store, 'GET', 'tok-nora', { action: 'campaign_levels' });
+    const levelsBody = levelsRes.body as sbx21_CampaignLevelsResponseBody;
+    sbx21_assert.equal(levelsBody.bestStars['2008'], 3);
+    sbx21_assert.equal(levelsBody.progress[1].levelId, '2011');
+    sbx21_assert.equal(levelsBody.progress[1].unlocked, true);
+    sbx21_assert.equal(levelsBody.progress[2].unlocked, false);
+
+    // Partida 2 (Nivel 2 '2011'): 100% Bolsa mundial -> supera la caída límite del 15% (~18%) -> 1 estrella
+    const start2 = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_start',
+      levelId: '2011',
+      brokerId: 'myinvestor',
+      creationKey: 'run-2011-1star',
+    });
+    sbx21_assert.equal(start2.status, 201);
+    const pf2Id = (start2.body as sbx21_CampaignStartResponseBody).portfolio.id;
+    await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_buy',
+      portfolioId: pf2Id,
+      ticker: 'CMP_GLOBAL_EQUITY',
+      budget: 10_000,
+      idempotencyKey: 'eq-2011-m1',
+    });
+    for (let step = 0; step < 8; step++) {
+      await sbx21_callApi(store, 'POST', 'tok-nora', {
+        action: 'campaign_advance',
+        portfolioId: pf2Id,
+        months: 3,
+      });
+    }
+    const fin2 = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_advance',
+      portfolioId: pf2Id,
+      months: 1, // intentar avanzar ya en totalMonths también cierra la partida
+    });
+    sbx21_assert.equal(fin2.status, 200);
+    const fin2Body = fin2.body as sbx21_CampaignAdvanceResponseBody;
+    sbx21_assert.equal(fin2Body.finished, true);
+    sbx21_assert.equal(fin2Body.result?.score.stars, 1);
+    sbx21_assert.equal(fin2Body.result?.score.criteria.withinDrawdownLimit, false);
+
+    // Partida 3 (Nivel 3 '2013-2017' ya desbloqueado): mantener 100% efectivo -> caída 0 <= 16% pero inferior al plan automático -> 2 estrellas
+    const start3 = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_start',
+      levelId: '2013-2017',
+      brokerId: 'myinvestor',
+      creationKey: 'run-2013-2stars',
+    });
+    sbx21_assert.equal(start3.status, 201);
+    const pf3Id = (start3.body as sbx21_CampaignStartResponseBody).portfolio.id;
+    for (let step = 0; step < 20; step++) {
+      await sbx21_callApi(store, 'POST', 'tok-nora', {
+        action: 'campaign_advance',
+        portfolioId: pf3Id,
+        months: 3,
+      });
+    }
+    const fin3 = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_advance',
+      portfolioId: pf3Id,
+      finish: true,
+    });
+    sbx21_assert.equal(fin3.status, 200);
+    const fin3Body = fin3.body as sbx21_CampaignAdvanceResponseBody;
+    sbx21_assert.equal(fin3Body.finished, true);
+    sbx21_assert.equal(fin3Body.result?.score.stars, 2);
+    sbx21_assert.equal(fin3Body.result?.score.criteria.withinDrawdownLimit, true);
+    sbx21_assert.equal(fin3Body.result?.score.criteria.beatBenchmark, false);
+  });
+});
+

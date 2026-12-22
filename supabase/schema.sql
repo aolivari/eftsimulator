@@ -242,6 +242,14 @@ create table if not exists public.sandbox_portfolios (
   constraint sandbox_portfolios_month_mode check (mode = 'campaign_history' or simulated_month is null)
 );
 
+-- Columnas de cierre y puntuación para la campaña (SBX-21, idempotente).
+alter table public.sandbox_portfolios
+  add column if not exists stars smallint check (stars is null or (stars >= 0 and stars <= 3));
+alter table public.sandbox_portfolios
+  add column if not exists score_summary jsonb;
+alter table public.sandbox_portfolios
+  add column if not exists finished_at timestamptz;
+
 create index if not exists sandbox_portfolios_user_idx
   on public.sandbox_portfolios (user_id, status, created_at desc);
 
