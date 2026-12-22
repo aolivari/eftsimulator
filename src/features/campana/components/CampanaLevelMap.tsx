@@ -11,13 +11,14 @@ import {
   Star,
 } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
-import { Badge, Button, Card, Modal, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Card, GlossaryPanel, HelpTooltip, Modal, ViewTemplate } from '../../../shared/ui';
 import { formatCurrency, formatPercent } from '../../../shared/utils';
 import type {
   CampaignHistoryLevelId,
   CampaignLevelProgress,
   CampaignStars,
 } from '../../../types';
+import { CAMPANA_GLOSSARY_ITEMS, CAMPANA_HELP } from '../constants/helpTexts';
 import type { CampanaLevelMapProps } from '../types';
 
 interface CampaignBrokerTerms {
@@ -186,6 +187,7 @@ export function CampanaLevelMap({
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                 <Star className="w-3.5 h-3.5 fill-slate-900 text-slate-900" aria-hidden="true" />
                 <span>2.ª estrella · Caída máxima</span>
+                <HelpTooltip {...CAMPANA_HELP.maxDrawdown} />
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Terminar sin superar el límite de caída máxima definido para el nivel.
@@ -196,6 +198,7 @@ export function CampanaLevelMap({
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
                 <Star className="w-3.5 h-3.5 fill-slate-900 text-slate-900" aria-hidden="true" />
                 <span>3.ª estrella · Plan automático</span>
+                <HelpTooltip {...CAMPANA_HELP.benchmarkPlan} />
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 Igualar o superar el valor final del plan automático con idénticas aportaciones. Operar más no suma puntos.
@@ -255,6 +258,16 @@ export function CampanaLevelMap({
               <p className="text-xs text-slate-600 mt-0.5">
                 Las compras, ventas y custodia trimestral del nivel (y del plan automático de comparación) aplican las reglas del bróker seleccionado.
               </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1">
+                  <span>Comisión de compra y venta</span>
+                  <HelpTooltip {...CAMPANA_HELP.orderFee} />
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span>Comisión de custodia</span>
+                  <HelpTooltip {...CAMPANA_HELP.custody} />
+                </span>
+              </div>
             </div>
             <span className="text-xs text-slate-600 shrink-0">
               Seleccionado:{' '}
@@ -524,6 +537,15 @@ export function CampanaLevelMap({
           })}
         </div>
       </ViewTemplate.Section>
+
+      {/* Guía conceptual desplegable (sin fechas ni contextos históricos) */}
+      <GlossaryPanel
+        id="campana-map-glossary"
+        title="Conceptos clave y reglas de la campaña"
+        description="Cómo funcionan las comisiones, la custodia, los dividendos, la regla FIFO, la caída máxima, el plan automático y los precios base 100."
+        items={CAMPANA_GLOSSARY_ITEMS}
+        defaultExpanded={false}
+      />
 
       {/* Confirmación cuando ya existe una partida a medias que se archivará */}
       <Modal.Root

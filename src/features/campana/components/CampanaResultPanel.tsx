@@ -23,10 +23,11 @@ import {
 } from 'recharts';
 import { BROKER_CONFIGS } from '../../../data/brokers';
 import { roundEur } from '../../../engine/sandbox/ledger';
-import { Badge, Button, Card, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Card, GlossaryPanel, HelpTooltip, ViewTemplate } from '../../../shared/ui';
 import { NUMBER_LOCALE, formatCurrency, formatPercent } from '../../../shared/utils';
 import { SHARES_DECIMALS } from '../../../types';
 import type { CampaignComparisonPoint, CampaignHistoryLevelId } from '../../../types';
+import { CAMPANA_GLOSSARY_ITEMS, CAMPANA_HELP } from '../constants/helpTexts';
 import type { CampanaResultProps } from '../types';
 
 const ZERO_EPSILON = 0.005;
@@ -304,9 +305,19 @@ export function CampanaResultPanel({
                 {result.reveal.historicalTitle}
               </h3>
 
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {result.reveal.historicalContext}
-              </p>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3.5 space-y-1.5">
+                <p className="text-xs font-semibold text-slate-900">
+                  Contexto histórico del periodo jugado
+                </p>
+                <p className="text-sm text-slate-700 leading-relaxed">
+                  {result.reveal.historicalContext}
+                </p>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Resumen informativo del episodio real entre{' '}
+                  <span className="num">{result.reveal.startMonth}</span> y{' '}
+                  <span className="num">{result.reveal.endMonth}</span>, con fines exclusivamente educativos.
+                </p>
+              </div>
             </div>
           </div>
 
@@ -445,7 +456,10 @@ export function CampanaResultPanel({
           </div>
 
           <div className="min-w-0 px-5 py-4 sm:px-6">
-            <dt className="text-xs text-white/60">Valor neto tras provisión fiscal</dt>
+            <dt className="flex items-center gap-1.5 text-xs text-white/60">
+              <span>Valor neto tras provisión fiscal</span>
+              <HelpTooltip {...CAMPANA_HELP.fifoAndTaxes} tone="dark" />
+            </dt>
             <dd className="num mt-1 text-lg sm:text-xl font-semibold">
               {formatCurrency(cleanZero(result.userMetrics.netValue), 2)}{' '}
               <span className="text-xs font-normal text-white/50">€</span>
@@ -481,7 +495,10 @@ export function CampanaResultPanel({
 
           <div className="p-4 sm:px-6 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-white">2.ª estrella · Caída máxima</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                <span>2.ª estrella · Caída máxima</span>
+                <HelpTooltip {...CAMPANA_HELP.maxDrawdown} tone="dark" />
+              </span>
               {criteria.withinDrawdownLimit ? (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-[#5b9bff]">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -513,7 +530,10 @@ export function CampanaResultPanel({
 
           <div className="p-4 sm:px-6 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-white">3.ª estrella · Plan automático</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                <span>3.ª estrella · Plan automático</span>
+                <HelpTooltip {...CAMPANA_HELP.benchmarkPlan} tone="dark" />
+              </span>
               {result.score.stars === 3 ? (
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-[#5b9bff]">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -601,7 +621,10 @@ export function CampanaResultPanel({
             </div>
 
             <div className="rounded-md border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-600">Costes de operativa y custodia</p>
+              <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                <span>Costes de operativa y custodia</span>
+                <HelpTooltip {...CAMPANA_HELP.feesAndCustody} />
+              </p>
               <p className="num mt-1 text-base font-semibold text-slate-900">
                 {formatEurExact(roundEur(result.userMetrics.fees + result.userMetrics.custody))}
               </p>
@@ -800,6 +823,15 @@ export function CampanaResultPanel({
           </p>
         </ViewTemplate.Footer>
       </ViewTemplate.Section>
+
+      {/* Glosario desplegable de los conceptos clave del resultado */}
+      <GlossaryPanel
+        id="campana-result-glossary"
+        title="Conceptos clave del resultado"
+        description="Definiciones rápidas de comisiones, custodia, dividendos, regla FIFO, caída máxima y plan automático de referencia."
+        items={CAMPANA_GLOSSARY_ITEMS}
+        defaultExpanded={false}
+      />
 
       {/* 5. Acciones finales (responsive a 375 px) */}
       <ViewTemplate.Section id="campana-result-actions" variant="card">

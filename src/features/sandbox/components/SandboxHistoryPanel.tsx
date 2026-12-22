@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { getSandboxEtf } from '../../../data/sandboxCatalog';
-import { Badge, Button, Card, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Card, HelpTooltip, ViewTemplate } from '../../../shared/ui';
 import { NUMBER_LOCALE, formatCurrency, formatDateShort, formatPercent } from '../../../shared/utils';
 import { SHARES_DECIMALS, type LedgerOperation, type OperationType } from '../../../types';
+import { SANDBOX_HELP } from '../constants/helpTexts';
 import type { SandboxPanelProps } from '../types';
 
 type HistoryFilterId = 'all' | 'buy' | 'sell' | 'deposit' | 'dividend' | 'fees';
@@ -263,8 +264,8 @@ export function SandboxHistoryPanel({ snapshot, onNavigateSection }: SandboxPane
 
         {snapshot.operations.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-            <span>
-              Comisiones y custodia:{' '}
+            <span className="inline-flex items-center gap-1">
+              <span>Comisiones y custodia:</span>
               <strong
                 className={`num font-medium ${
                   isZeroAmount(totalFeesAndCustody) ? 'text-slate-500' : 'text-slate-900'
@@ -272,9 +273,10 @@ export function SandboxHistoryPanel({ snapshot, onNavigateSection }: SandboxPane
               >
                 {formatCurrency(totalFeesAndCustody, 2)} €
               </strong>
+              <HelpTooltip {...SANDBOX_HELP.custody} />
             </span>
-            <span>
-              Dividendos netos:{' '}
+            <span className="inline-flex items-center gap-1">
+              <span>Dividendos netos:</span>
               <strong
                 className={`num font-medium ${
                   isZeroAmount(totalDividendsNet) ? 'text-slate-500' : 'text-emerald-700'
@@ -284,6 +286,7 @@ export function SandboxHistoryPanel({ snapshot, onNavigateSection }: SandboxPane
                   ? `${formatCurrency(0, 2)} €`
                   : `+${formatCurrency(totalDividendsNet, 2)} €`}
               </strong>
+              <HelpTooltip {...SANDBOX_HELP.dividendWithholding} />
             </span>
           </div>
         )}
