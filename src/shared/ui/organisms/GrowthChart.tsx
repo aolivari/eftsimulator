@@ -834,7 +834,7 @@ export function GrowthChart({
                     +{historicalSimulation.dcaBenefitVsLumpSumPct}%
                   </div>
                   <div className="text-xs text-slate-600">
-                    Mejor que invertir todo de golpe
+                    Diferencia frente a invertir todo de golpe
                   </div>
                 </>
               ) : (

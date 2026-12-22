@@ -651,9 +651,8 @@ export function CampanaPlayPanel({
 
   const ticketInstrument = selectedAsset
     ? {
-        label: selectedAsset.ticker,
-        name: selectedAsset.label,
-        subtitle: selectedAsset.description,
+        label: selectedAsset.label,
+        name: selectedAsset.description,
       }
     : null;
 
@@ -1120,7 +1119,6 @@ export function CampanaPlayPanel({
                           <span className="text-sm font-semibold text-slate-900">
                             {asset.label}
                           </span>
-                          <span className="num text-xs text-slate-500">{asset.ticker}</span>
                           {assetShares > 0 && (
                             <Badge tone="emerald">
                               <span className="num">{sharesCompactFmt.format(assetShares)}</span> part.

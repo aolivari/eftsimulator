@@ -7101,3 +7101,24 @@ describe('SBX-28 · Revisión de trampas y seguridad', () => {
     });
   });
 });
+
+describe('límite de tamaño del cuerpo de /api/sandbox', () => {
+  it('rechaza con 413 un cuerpo ya procesado cuyo Content-Length supera 64 KB', async () => {
+    const { readRequestJsonBody } = await import('../../api/sandbox.ts');
+    const res = await readRequestJsonBody({
+      headers: { 'content-length': String(70 * 1024) },
+      body: { action: 'state' },
+    } as never);
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.status, 413);
+  });
+
+  it('acepta un cuerpo pequeño', async () => {
+    const { readRequestJsonBody } = await import('../../api/sandbox.ts');
+    const res = await readRequestJsonBody({
+      headers: { 'content-length': '20' },
+      body: { action: 'state' },
+    } as never);
+    assert.equal(res.ok, true);
+  });
+});
