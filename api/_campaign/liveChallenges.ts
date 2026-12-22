@@ -888,6 +888,7 @@ async function closeExpiredLiveChallenge(params: {
   const finishedRecord = await ctx.store.updatePortfolio!({
     userId: ctx.userId,
     portfolioId: record.portfolio.id,
+    expectedStatus: 'active',
     status: 'finished',
     stars: evaluation.result.score.stars,
     scoreSummary: evaluation.result.score,
@@ -895,7 +896,34 @@ async function closeExpiredLiveChallenge(params: {
   });
 
   if (!finishedRecord) {
-    return fail(404, 'portfolio_not_found', 'No se encontró el reto en vivo al cerrarlo.');
+    const reloaded = await ctx.store.findPortfolioById(ctx.userId, record.portfolio.id);
+    if (!reloaded || reloaded.portfolio.mode !== 'campaign_live') {
+      return fail(404, 'portfolio_not_found', 'No se encontró el reto en vivo al cerrarlo.');
+    }
+    if (reloaded.portfolio.status !== 'finished') {
+      return fail(409, 'challenge_finished', 'El reto en vivo ya no está activo.');
+    }
+    const finalOps = await ctx.store.listOperations(ctx.userId, reloaded.portfolio.id);
+    const reloadedEval = await evaluateLiveChallengeAtEnd({
+      portfolio: reloaded.portfolio,
+      challenge,
+      operations: finalOps,
+      startedAt,
+      endsAt: reloaded.portfolio.finishedAt ?? endsAt,
+      historyProvider,
+      persistedScore: reloaded.portfolio.scoreSummary,
+    });
+    return {
+      ok: true,
+      portfolio: reloaded.portfolio,
+      operations: finalOps,
+      startedAt,
+      endsAt: reloaded.portfolio.finishedAt ?? endsAt,
+      justFinished: false,
+      evaluation: reloadedEval,
+      accrualWarnings: accrual.warnings,
+      deferredCustody: accrual.deferredCustody,
+    };
   }
 
   return {
@@ -1386,6 +1414,21 @@ export async function handleLiveChallengeRequest(
     if (record.portfolio.status === 'finished') {
       return fail(409, 'challenge_finished', 'El reto ya finalizó y no puede abandonarse.');
     }
+    if (record.portfolio.status === 'active' && nowMs >= endsMs) {
+      await closeExpiredLiveChallenge({
+        ctx,
+        record,
+        challenge,
+        operations: initialOps,
+        startedAt,
+        endsAt,
+      });
+      return fail(
+        409,
+        'challenge_finished',
+        'El plazo del reto en vivo ya ha finalizado y no puede abandonarse.',
+      );
+    }
     if (record.portfolio.status === 'archived') {
       return {
         status: 200,
@@ -1399,10 +1442,25 @@ export async function handleLiveChallengeRequest(
     const updated = await store.updatePortfolio({
       userId,
       portfolioId: record.portfolio.id,
+      expectedStatus: 'active',
       status: 'archived',
     });
     if (!updated) {
-      return fail(404, 'portfolio_not_found', 'No se encontró el reto en vivo.');
+      const reloaded = await store.findPortfolioById(userId, record.portfolio.id);
+      if (!reloaded || reloaded.portfolio.mode !== 'campaign_live') {
+        return fail(404, 'portfolio_not_found', 'No se encontró el reto en vivo.');
+      }
+      if (reloaded.portfolio.status === 'finished') {
+        return fail(409, 'challenge_finished', 'El reto ya finalizó y no puede abandonarse.');
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          archivedPortfolioId: reloaded.portfolio.id,
+          portfolio: reloaded.portfolio,
+        },
+      };
     }
     return {
       status: 200,

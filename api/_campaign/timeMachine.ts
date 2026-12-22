@@ -139,6 +139,7 @@ export type CampaignErrorCode =
   | 'level_locked'
   | 'portfolio_not_found'
   | 'portfolio_not_active'
+  | 'active_portfolio_exists'
   | 'duplicate'
   | 'corrupted_ledger'
   | 'internal_error';
@@ -228,6 +229,7 @@ function statusForRejection(code: string): number {
     case 'portfolio_not_found':
       return 404;
     case 'portfolio_not_active':
+    case 'active_portfolio_exists':
     case 'duplicate':
       return 409;
     default:
@@ -910,7 +912,7 @@ function resolveCampaignOrderInstrument(
   }
 
   if (rawAssetClass) {
-    if (!(rawAssetClass in CAMPAIGN_ASSET_TICKERS)) {
+    if (!Object.prototype.hasOwnProperty.call(CAMPAIGN_ASSET_TICKERS, rawAssetClass)) {
       return fail(400, 'unknown_ticker', `La clase de activo ${rawAssetClass} no es válida.`);
     }
     if (resolvedAssetClass && resolvedAssetClass !== rawAssetClass) {
@@ -1112,6 +1114,7 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
         await store.updatePortfolio({
           userId,
           portfolioId: record.portfolio.id,
+          expectedStatus: 'active',
           status: 'archived',
         });
       }
@@ -1218,7 +1221,9 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
   }
 
   // ─── A partir de aquí se requiere `portfolioId` explícito ──────────────────
-  const portfolioId = typeof payload.portfolioId === 'string' ? payload.portfolioId.trim() : '';
+  const portfolioId =
+    (typeof payload.portfolioId === 'string' ? payload.portfolioId.trim() : '') ||
+    (firstQueryString(query.portfolioId)?.trim() ?? '');
   if (!portfolioId) {
     return fail(400, 'invalid_portfolio', 'Falta el identificador de la partida (portfolioId).');
   }
@@ -1418,7 +1423,7 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
 
   // Caso A: todavía no ha llegado al último mes -> avanzar hacia delante 1 o 3 meses.
   if (currentMonth < totalMonths) {
-    if (wantsFinish && monthsStep === null) {
+    if (wantsFinish) {
       return fail(
         400,
         'invalid_advance',
@@ -1430,9 +1435,39 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     }
 
     const targetMonth = Math.min(totalMonths, currentMonth + monthsStep);
-    const existingOps = await store.listOperations(userId, record.portfolio.id);
+
+    // Reserva atómica de la transición de mes (`expectedStatus: 'active'` y `expectedSimulatedMonth: currentMonth`)
+    // antes de insertar operaciones de meses nuevos: evita que dos `campaign_advance` simultáneos
+    // retrocedan el mes o ingresen aportaciones futuras de una carrera perdedora (SBX-28).
+    const updatedRecord = await store.updatePortfolio({
+      userId,
+      portfolioId: record.portfolio.id,
+      expectedStatus: 'active',
+      expectedSimulatedMonth: currentMonth,
+      simulatedMonth: targetMonth,
+    });
+    if (!updatedRecord) {
+      const reloaded = await store.findPortfolioById(userId, record.portfolio.id);
+      if (!reloaded || reloaded.portfolio.mode !== 'campaign_history') {
+        return fail(404, 'portfolio_not_found', 'No se encontró la partida al actualizar el mes.');
+      }
+      if (reloaded.portfolio.status !== 'active') {
+        return fail(
+          409,
+          'portfolio_not_active',
+          'La partida ya ha finalizado o está archivada y no admite cambios.',
+        );
+      }
+      return fail(
+        409,
+        'invalid_advance',
+        'La partida ya avanzó en otra petición simultánea; recarga el estado antes de continuar.',
+      );
+    }
+
+    const existingOps = await store.listOperations(userId, updatedRecord.portfolio.id);
     const planned = planCampaignAdvanceOperations({
-      portfolio: record.portfolio,
+      portfolio: updatedRecord.portfolio,
       level: levelDef,
       series,
       existingOperations: existingOps,
@@ -1442,7 +1477,7 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     if (planned.newOperations.length > 0) {
       const appendRes = await store.appendOperations({
         userId,
-        portfolioId: record.portfolio.id,
+        portfolioId: updatedRecord.portfolio.id,
         operations: planned.newOperations,
       });
       if (!appendRes.ok) {
@@ -1452,15 +1487,6 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
           appendRes.reason,
         );
       }
-    }
-
-    const updatedRecord = await store.updatePortfolio({
-      userId,
-      portfolioId: record.portfolio.id,
-      simulatedMonth: targetMonth,
-    });
-    if (!updatedRecord) {
-      return fail(404, 'portfolio_not_found', 'No se encontró la partida al actualizar el mes.');
     }
 
     const updatedOps = await store.listOperations(userId, updatedRecord.portfolio.id);
@@ -1516,27 +1542,47 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     }
   }
 
-  const allOps = await store.listOperations(userId, record.portfolio.id);
+  // Cierre condicional atómico (`expectedStatus: 'active'`): una vez `status = 'finished'`, ninguna
+  // orden concurrente puede añadirse en `sandbox_append_operations` y un segundo `finish` simultáneo
+  // recibe `409 portfolio_not_active` limpio en lugar de duplicar el cierre (SBX-28).
+  const lockedFinish = await store.updatePortfolio({
+    userId,
+    portfolioId: record.portfolio.id,
+    expectedStatus: 'active',
+    expectedSimulatedMonth: totalMonths,
+    simulatedMonth: totalMonths,
+    status: 'finished',
+    finishedAt: nowIso,
+  });
+  if (!lockedFinish) {
+    const reloaded = await store.findPortfolioById(userId, record.portfolio.id);
+    if (!reloaded || reloaded.portfolio.mode !== 'campaign_history') {
+      return fail(404, 'portfolio_not_found', 'No se encontró la partida al cerrarla.');
+    }
+    return fail(
+      409,
+      'portfolio_not_active',
+      'La partida ya ha finalizado o está archivada y no admite cambios.',
+    );
+  }
+
+  const allOps = await store.listOperations(userId, lockedFinish.portfolio.id);
   const finishedResult = buildFinishedCampaignResult({
-    portfolio: record.portfolio,
+    portfolio: lockedFinish.portfolio,
     level: levelDef,
     series,
     operations: allOps,
     finishedAt: nowIso,
   });
 
-  const finishedRecord = await store.updatePortfolio({
-    userId,
-    portfolioId: record.portfolio.id,
-    simulatedMonth: totalMonths,
-    status: 'finished',
-    stars: finishedResult.score.stars,
-    scoreSummary: finishedResult.score,
-    finishedAt: nowIso,
-  });
-  if (!finishedRecord) {
-    return fail(404, 'portfolio_not_found', 'No se encontró la partida al cerrarla.');
-  }
+  const finishedRecord =
+    (await store.updatePortfolio({
+      userId,
+      portfolioId: lockedFinish.portfolio.id,
+      expectedStatus: 'finished',
+      stars: finishedResult.score.stars,
+      scoreSummary: finishedResult.score,
+    })) ?? lockedFinish;
 
   const snap = buildCampaignSnapshot({
     portfolio: finishedRecord.portfolio,

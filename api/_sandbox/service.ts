@@ -61,7 +61,7 @@ import type {
   SandboxMarketQuote,
   SandboxQuoteProvider,
 } from './quotes.js';
-import type { SandboxStore } from './store.js';
+import type { PortfolioRecord, SandboxStore } from './store.js';
 
 /** Límite superior razonable por cartera/ingreso para encajar con holgura en `numeric(14, 2)`. */
 const MAX_SANDBOX_EUR: EUR = 100_000_000;
@@ -556,6 +556,9 @@ function statusForBusinessRejection(code: string): number {
     case 'portfolio_not_found':
       return 404;
     case 'portfolio_not_active':
+    case 'active_portfolio_exists':
+    case 'active_challenge_exists':
+    case 'challenge_finished':
     case 'duplicate':
       return 409;
     case 'insufficient_cash':
@@ -670,6 +673,43 @@ function buildExistingOrderQuoteInfo(op: BuyOperation | SellOperation): SandboxM
     isMarketOpen: false,
     exchange: null,
   };
+}
+
+/**
+ * Resuelve la cartera `sandbox` objetivo del usuario autenticado:
+ * - Si el cliente envía `portfolioId` (query o body), exige que pertenezca al usuario y sea de
+ *   `mode === 'sandbox'`; en cualquier otro caso responde `404 portfolio_not_found` sin filtrar si
+ *   el UUID existe en otra cuenta o modo (defensa anti-IDOR, SBX-28).
+ * - Si no envía `portfolioId`, busca la cartera `sandbox` activa del usuario.
+ */
+async function resolveTargetSandboxPortfolio(params: {
+  userId: string;
+  query: Record<string, string | string[] | undefined>;
+  payload: Record<string, unknown>;
+  store: SandboxStore;
+}): Promise<
+  | { ok: true; record: PortfolioRecord | null; explicitId: boolean }
+  | SandboxHttpResult
+> {
+  const rawPortfolioId =
+    params.payload.portfolioId !== undefined
+      ? params.payload.portfolioId
+      : firstQueryString(params.query.portfolioId);
+
+  if (rawPortfolioId !== undefined && rawPortfolioId !== null) {
+    if (typeof rawPortfolioId !== 'string' || rawPortfolioId.trim() === '') {
+      return fail(400, 'invalid_portfolio', 'El identificador de la cartera no es válido.');
+    }
+    const requestedId = rawPortfolioId.trim();
+    const record = await params.store.findPortfolioById(params.userId, requestedId);
+    if (!record || record.portfolio.mode !== 'sandbox') {
+      return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+    }
+    return { ok: true, record, explicitId: true };
+  }
+
+  const active = await params.store.findActivePortfolio(params.userId, 'sandbox');
+  return { ok: true, record: active, explicitId: false };
 }
 
 /**
@@ -881,7 +921,14 @@ export async function handleSandboxRequest(
 
     // ─── Acción: state / get (lectura de cartera activa, devengo SBX-11 y valoración) ───
     if (action === 'state' || action === 'get') {
-      const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+      const target = await resolveTargetSandboxPortfolio({
+        userId,
+        query: req.query,
+        payload,
+        store: deps.store,
+      });
+      if (!('record' in target)) return target;
+      const active = target.record;
       if (!active) {
         return {
           status: 200,
@@ -954,12 +1001,22 @@ export async function handleSandboxRequest(
           const updated = await deps.store.updatePortfolio({
             userId,
             portfolioId: record.portfolio.id,
+            expectedStatus: 'active',
             status: 'archived',
           });
           if (!updated) {
-            return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+            const reloaded = await deps.store.findPortfolioById(userId, record.portfolio.id);
+            if (!reloaded) {
+              return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+            }
+            if (reloaded.portfolio.status === 'archived') {
+              archivedPortfolioId = reloaded.portfolio.id;
+            } else {
+              return fail(409, 'portfolio_not_active', 'La cartera no está activa.');
+            }
+          } else {
+            archivedPortfolioId = updated.portfolio.id;
           }
-          archivedPortfolioId = updated.portfolio.id;
         } else if (record.portfolio.status === 'archived') {
           // Idempotencia: un reintento sobre una cartera ya archivada responde limpio.
           archivedPortfolioId = record.portfolio.id;
@@ -972,12 +1029,17 @@ export async function handleSandboxRequest(
           const updated = await deps.store.updatePortfolio({
             userId,
             portfolioId: active.portfolio.id,
+            expectedStatus: 'active',
             status: 'archived',
           });
           if (!updated) {
-            return fail(404, 'portfolio_not_found', 'No se encontró esa cartera en tu cuenta.');
+            const reloaded = await deps.store.findPortfolioById(userId, active.portfolio.id);
+            if (reloaded?.portfolio.status === 'archived') {
+              archivedPortfolioId = reloaded.portfolio.id;
+            }
+          } else {
+            archivedPortfolioId = updated.portfolio.id;
           }
-          archivedPortfolioId = updated.portfolio.id;
         }
       }
 
@@ -999,7 +1061,14 @@ export async function handleSandboxRequest(
 
     // ─── Acción: comparison / history (serie diaria comparada frente al plan automático, SBX-16) ───
     if (action === 'comparison' || action === 'history') {
-      const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+      const target = await resolveTargetSandboxPortfolio({
+        userId,
+        query: req.query,
+        payload,
+        store: deps.store,
+      });
+      if (!('record' in target)) return target;
+      const active = target.record;
       if (!active) {
         return fail(404, 'portfolio_not_found', 'Todavía no tienes una cartera activa en el sandbox.');
       }
@@ -1058,10 +1127,18 @@ export async function handleSandboxRequest(
     }
 
     // ─── Acciones de orden manual: buy y sell ────────────────────────────────────
+    const target = await resolveTargetSandboxPortfolio({
+      userId,
+      query: req.query,
+      payload,
+      store: deps.store,
+    });
+    if (!('record' in target)) return target;
+
     const validatedOrder = action === 'buy' ? validateBuyInput(payload) : validateSellInput(payload);
     if (!('value' in validatedOrder)) return validatedOrder;
 
-    const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+    const active = target.record;
     if (!active) {
       return fail(404, 'portfolio_not_found', 'Todavía no tienes una cartera activa en el sandbox.');
     }
@@ -1221,7 +1298,7 @@ export async function handleSandboxRequest(
     return fail(
       500,
       'internal_error',
-      err instanceof Error ? err.message : 'Error interno en el servidor del simulador.',
+      'Error interno en el servidor del simulador.',
     );
   }
 }

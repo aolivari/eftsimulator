@@ -40,6 +40,12 @@ const EUR_SCALE = 10 ** EUR_DECIMALS; // céntimos por euro
 const SHARES_SCALE = 10 ** SHARES_DECIMALS; // diezmilésimas por participación
 /** Tolerancia para aceptar un número "ya redondeado" pese al ruido de coma flotante (p. ej. 0.1 + 0.2). */
 const SCALE_TOLERANCE = 1e-6;
+/** Techo seguro en EUR compatible con `numeric(14, 2)` y con enteros exactos en céntimos (`<< MAX_SAFE_INTEGER`). */
+export const MAX_LEDGER_EUR: EUR = 999_999_999_999.99;
+/** Techo seguro de participaciones compatible con `numeric(18, 4)` y diezmilésimas enteras (`<< MAX_SAFE_INTEGER`). */
+export const MAX_LEDGER_SHARES: Shares = 9_999_999_999.9999;
+/** Techo seguro de precio unitario en EUR compatible con `numeric(18, 4)`. */
+export const MAX_LEDGER_PRICE: EUR = 999_999_999.9999;
 
 /** Redondea a `decimals` decimales, simétrico respecto al cero (half away from zero). */
 function roundTo(value: number, decimals: number): number {
@@ -205,8 +211,11 @@ function checkPositiveEur(value: unknown, label: string): Checked<number> {
   if (value <= 0) {
     return reject('invalid_amount', `${label} debe ser mayor que cero (recibido: ${fmtEur(value)}).`);
   }
+  if (value > MAX_LEDGER_EUR) {
+    return reject('invalid_amount', `${label} supera el límite máximo permitido.`);
+  }
   const cents = toScaledInt(value, EUR_SCALE);
-  if (cents === null) {
+  if (cents === null || !Number.isSafeInteger(cents)) {
     return reject('invalid_amount', `${label} debe expresarse en euros con como mucho ${EUR_DECIMALS} decimales.`);
   }
   if (cents <= 0) {
@@ -223,8 +232,11 @@ function checkFee(value: unknown): Checked<number> {
   if (value < 0) {
     return reject('invalid_amount', `La comisión no puede ser negativa (recibido: ${fmtEur(value)}).`);
   }
+  if (value > MAX_LEDGER_EUR) {
+    return reject('invalid_amount', 'La comisión supera el límite máximo permitido.');
+  }
   const cents = toScaledInt(value, EUR_SCALE);
-  if (cents === null) {
+  if (cents === null || !Number.isSafeInteger(cents)) {
     return reject('invalid_amount', `La comisión debe expresarse en euros con como mucho ${EUR_DECIMALS} decimales.`);
   }
   return { ok: true, value: cents };
@@ -238,6 +250,9 @@ function checkPrice(value: unknown): Checked<number> {
   if (value <= 0) {
     return reject('invalid_amount', `El precio debe ser mayor que cero (recibido: ${value}).`);
   }
+  if (value > MAX_LEDGER_PRICE) {
+    return reject('invalid_amount', 'El precio supera el límite máximo permitido.');
+  }
   return { ok: true, value };
 }
 
@@ -249,8 +264,11 @@ function checkShares(value: unknown): Checked<number> {
   if (value <= 0) {
     return reject('invalid_shares', `Las participaciones deben ser mayores que cero (recibido: ${fmtShares(value)}).`);
   }
+  if (value > MAX_LEDGER_SHARES) {
+    return reject('invalid_shares', 'El número de participaciones supera el límite máximo permitido.');
+  }
   const units = toScaledInt(value, SHARES_SCALE);
-  if (units === null) {
+  if (units === null || !Number.isSafeInteger(units)) {
     return reject('invalid_shares', `Las participaciones admiten como mucho ${SHARES_DECIMALS} decimales.`);
   }
   if (units <= 0) {
@@ -626,6 +644,10 @@ export function quoteBuy(state: LedgerState, input: BuyQuoteInput, options: Appl
     return reject('invalid_shares', 'Indica las participaciones o el importe a invertir.');
   }
 
+  const rawGross = roundEur((units / SHARES_SCALE) * price.value);
+  if (!Number.isFinite(rawGross) || rawGross > MAX_LEDGER_EUR) {
+    return reject('invalid_amount', 'El importe de la orden supera el límite máximo permitido.');
+  }
   const amountCents = grossCents(units, price.value);
   if (amountCents <= 0) {
     return reject('invalid_amount', 'El importe de la orden es inferior a un céntimo.');
@@ -686,6 +708,10 @@ export function quoteSell(state: LedgerState, input: SellQuoteInput): QuoteResul
         : `Solo tienes ${fmtShares(fromUnits(heldU))} participaciones de ${ticker.value} y quieres vender ${fmtShares(fromUnits(units))}.`,
     );
   }
+  const rawGross = roundEur((units / SHARES_SCALE) * price.value);
+  if (!Number.isFinite(rawGross) || rawGross > MAX_LEDGER_EUR) {
+    return reject('invalid_amount', 'El importe de la orden supera el límite máximo permitido.');
+  }
   const amountCents = grossCents(units, price.value);
   if (amountCents <= 0) {
     return reject('invalid_amount', 'El importe de la orden es inferior a un céntimo.');
@@ -726,7 +752,7 @@ export function valuePositions(
   let positionsCents = 0;
   const missingPrices: string[] = [];
   for (const position of state.positions) {
-    const price = prices[position.ticker];
+    const price = Object.prototype.hasOwnProperty.call(prices, position.ticker) ? prices[position.ticker] : undefined;
     if (typeof price === 'number' && Number.isFinite(price) && price > 0) {
       positionsCents += grossCents(toUnits(position.shares), price);
     } else {
