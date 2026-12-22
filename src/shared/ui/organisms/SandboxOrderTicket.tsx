@@ -38,9 +38,13 @@ export interface SandboxOrderTicketProps {
   cashAvailable: number;
   heldShares: number;
   price: number | null;
+  /** Etiqueta legible opcional para el título del precio (p. ej. "Precio base 100 (EUR)" en campaña). */
+  priceLabel?: string;
   priceAsOf?: string | null;
   /** Etiqueta legible opcional para la fecha del precio (p. ej. "Mes 3" en campaña). */
   priceAsOfLabel?: string;
+  /** Etiqueta legible opcional para el campo de fecha/periodo (p. ej. "Periodo" en campaña). */
+  priceDateLabel?: string;
   isMarketOpen?: boolean | null;
   quoteLoading?: boolean;
   quoteError?: string | null;
@@ -120,8 +124,10 @@ export function SandboxOrderTicket({
   cashAvailable,
   heldShares,
   price,
+  priceLabel = 'Precio de mercado (EUR)',
   priceAsOf,
   priceAsOfLabel,
+  priceDateLabel = 'Fecha del precio',
   isMarketOpen,
   quoteLoading = false,
   quoteError,
@@ -220,7 +226,7 @@ export function SandboxOrderTicket({
         {/* Cotización verificada */}
         <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-3 space-y-1.5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-xs text-slate-600">Precio de mercado (EUR)</span>
+            <span className="text-xs text-slate-600">{priceLabel}</span>
             {quoteLoading && price === null ? (
               <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -237,7 +243,7 @@ export function SandboxOrderTicket({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span>
-              Fecha del precio:{' '}
+              {priceDateLabel}:{' '}
               {priceDateText ? (
                 <span className="num font-medium text-slate-800">{priceDateText}</span>
               ) : (
@@ -463,7 +469,7 @@ export function SandboxOrderTicket({
               </div>
 
               <div className="flex items-center justify-between gap-3 px-3.5 py-2">
-                <dt className="text-slate-600">Fecha del precio</dt>
+                <dt className="text-slate-600">{priceDateLabel}</dt>
                 <dd className="num text-right font-medium text-slate-900">
                   {priceDateText ? (
                     <>
