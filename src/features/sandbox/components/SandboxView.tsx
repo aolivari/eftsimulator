@@ -11,6 +11,7 @@ import type {
   SandboxSectionId,
   SandboxViewProps,
 } from '../types';
+import { SandboxBenchmarkChart } from './SandboxBenchmarkChart';
 import { SandboxCreateForm } from './SandboxCreateForm';
 import { SandboxGuestInvite } from './SandboxGuestInvite';
 import { SandboxHistoryPanel } from './SandboxHistoryPanel';
@@ -238,7 +239,14 @@ export function SandboxView({
               {renderPortfolioPanel ? (
                 renderPortfolioPanel(panelProps)
               ) : (
-                <SandboxPortfolioPanel {...panelProps} />
+                <SandboxPortfolioPanel
+                  {...panelProps}
+                  chartSlot={
+                    <SandboxBenchmarkChart
+                      refreshKey={`${snapshot.portfolio.id}:${snapshot.operations.length}:${snapshot.valuation.asOf}`}
+                    />
+                  }
+                />
               )}
             </Tabs.Panel>
 
