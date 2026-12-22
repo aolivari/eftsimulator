@@ -558,8 +558,8 @@ export default function CycleTimelineModal({
               </div>
               <p className="text-amber-900/90 leading-relaxed font-medium">
                 En un <strong>Plan de Ahorro Periódico (DCA)</strong>, un shock o crisis en los
-                primeros años te beneficia en el largo plazo porque compras participaciones baratas
-                con tu dinero fresco. Por el contrario, un shock en los últimos años (cerca de la
+                primeros años hace que las nuevas aportaciones compren participaciones a precios
+                más bajos. Por el contrario, un shock en los últimos años (cerca de la
                 retirada) golpea el patrimonio máximo acumulado. ¡Prueba ambos presets para
                 comprobar la diferencia!
               </p>

@@ -27,6 +27,12 @@ function jsonParseError(reason: string, status = 400): BodyParseResult {
  * de Vite (`vite.config.ts`, donde `req` es un `IncomingMessage` crudo sin `req.body`).
  */
 export async function readRequestJsonBody(req: VercelRequest): Promise<BodyParseResult> {
+  // Vercel ya procesa el JSON antes de llegar aquí, así que el límite se comprueba también con la
+  // cabecera Content-Length (tamaño declarado), no solo contando los bytes del cuerpo.
+  const declaredLength = Number(req.headers?.['content-length']);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    return jsonParseError('El cuerpo de la petición supera el tamaño máximo permitido (64 KB).', 413);
+  }
   const existing = (req as { body?: unknown }).body;
   if (existing !== undefined) {
     if (existing === null || existing === '') {

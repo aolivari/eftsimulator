@@ -724,7 +724,7 @@ export default function CycleSimulator({
                               +{simulationResult.dcaBenefitVsLumpSumPct}%
                             </div>
                             <div className="text-xs font-medium text-slate-600">
-                              Mejor que invertir todo al inicio
+                              Diferencia frente a invertir todo al inicio
                             </div>
                           </>
                         ) : (
