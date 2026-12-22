@@ -22,7 +22,9 @@ export type SandboxAction =
   | 'sell'
   | 'quote'
   | 'comparison'
-  | 'history';
+  | 'history'
+  | 'reset'
+  | 'archive';
 
 /** Códigos de error devueltos por `/api/sandbox` (contrato SBX-10). */
 export type SandboxErrorCode =
@@ -190,6 +192,23 @@ export interface SandboxPortfolioPanelProps extends SandboxPanelProps {
 export interface SandboxGuestInviteProps {
   /** Si se omite, el propio componente gestiona la apertura de `AuthModal`. */
   onOpenAuth?: () => void;
+}
+
+export interface ResetSandboxPortfolioInput {
+  portfolioId?: string;
+}
+
+export interface SandboxResetResponse extends EmptyPortfolioSnapshot {
+  ok: true;
+  archivedPortfolioId: string | null;
+}
+
+export interface SandboxResetModalProps {
+  isOpen: boolean;
+  portfolioId: string;
+  brokerName: string;
+  onClose: () => void;
+  onResetComplete: (response: SandboxResetResponse) => void;
 }
 
 export interface SandboxCreateFormProps {
