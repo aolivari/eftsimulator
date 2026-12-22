@@ -4,9 +4,10 @@ import { BROKER_CONFIGS } from '../../../data/brokers';
 import { getSandboxEtf } from '../../../data/sandboxCatalog';
 import { roundEur } from '../../../engine/sandbox/ledger';
 import { summarizeCosts } from '../../../engine/sandbox/metrics';
-import { Badge, Button, Card, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Card, GlossaryPanel, HelpTooltip, ViewTemplate } from '../../../shared/ui';
 import { NUMBER_LOCALE } from '../../../shared/utils';
 import { SHARES_DECIMALS } from '../../../types';
+import { SANDBOX_GLOSSARY_ITEMS, SANDBOX_HELP } from '../constants/helpTexts';
 import type { SandboxPortfolioPanelProps } from '../types';
 
 const PRICE_DATE_FORMAT = new Intl.DateTimeFormat('es-ES', {
@@ -195,7 +196,10 @@ export function SandboxPortfolioPanel({
 
         <dl className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#262626] border-t border-[#262626]">
           <div className="min-w-0 px-5 py-4 sm:px-6">
-            <dt className="text-xs text-white/60">Valor neto tras impuestos</dt>
+            <dt className="flex items-center gap-1.5 text-xs text-white/60">
+              <span>Valor neto tras impuestos</span>
+              <HelpTooltip {...SANDBOX_HELP.fifoAndTaxes} tone="dark" />
+            </dt>
             <dd className="num mt-1 text-lg sm:text-xl font-semibold">
               {formatEur(valuation.netValue)}{' '}
               <span className="text-xs font-normal text-white/50">€</span>
@@ -482,7 +486,10 @@ export function SandboxPortfolioPanel({
         <Card.Body className="space-y-4">
           <ViewTemplate.Grid cols={4}>
             <div className="rounded-md border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-600">Comisiones de órdenes</p>
+              <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                <span>Comisiones de órdenes</span>
+                <HelpTooltip {...SANDBOX_HELP.orderFee} />
+              </p>
               <p className={`num mt-1 text-lg font-semibold ${costs.fees === 0 ? 'text-slate-500' : 'text-slate-900'}`}>
                 {formatEur(costs.fees)} €
               </p>
@@ -490,7 +497,10 @@ export function SandboxPortfolioPanel({
             </div>
 
             <div className="rounded-md border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-600">Custodia acumulada</p>
+              <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                <span>Custodia acumulada</span>
+                <HelpTooltip {...SANDBOX_HELP.custody} />
+              </p>
               <p className={`num mt-1 text-lg font-semibold ${costs.custody === 0 ? 'text-slate-500' : 'text-slate-900'}`}>
                 {formatEur(costs.custody)} €
               </p>
@@ -498,7 +508,10 @@ export function SandboxPortfolioPanel({
             </div>
 
             <div className="rounded-md border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-600">Retenciones de dividendos</p>
+              <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                <span>Retenciones de dividendos</span>
+                <HelpTooltip {...SANDBOX_HELP.dividendWithholding} />
+              </p>
               <p
                 className={`num mt-1 text-lg font-semibold ${
                   costs.dividendWithholding === 0 ? 'text-slate-500' : 'text-slate-900'
@@ -512,7 +525,10 @@ export function SandboxPortfolioPanel({
             </div>
 
             <div className="rounded-md border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-600">Impuestos estimados</p>
+              <p className="flex items-center gap-1.5 text-xs text-slate-600">
+                <span>Impuestos estimados</span>
+                <HelpTooltip {...SANDBOX_HELP.fifoAndTaxes} />
+              </p>
               <p
                 className={`num mt-1 text-lg font-semibold ${
                   costs.estimatedTaxes === 0 ? 'text-slate-500' : 'text-slate-900'
@@ -566,6 +582,15 @@ export function SandboxPortfolioPanel({
           </div>
         </Card.Body>
       </ViewTemplate.Section>
+
+      {/* Glosario desplegable de los 6 conceptos clave */}
+      <GlossaryPanel
+        id="sandbox-glossary"
+        title="Conceptos clave del simulador"
+        description="Definiciones rápidas de comisiones, custodia, dividendos, regla FIFO, caída máxima y plan automático de referencia."
+        items={SANDBOX_GLOSSARY_ITEMS}
+        defaultExpanded={false}
+      />
     </div>
   );
 }

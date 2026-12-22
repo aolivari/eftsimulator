@@ -27,6 +27,8 @@ import {
   Badge,
   Button,
   Card,
+  GlossaryPanel,
+  HelpTooltip,
   SandboxOrderTicket,
   ViewTemplate,
   type SandboxOrderMode,
@@ -36,6 +38,7 @@ import {
 import { NUMBER_LOCALE, formatCurrency, formatPercent } from '../../../shared/utils';
 import { SHARES_DECIMALS } from '../../../types';
 import type { CampaignAssetSnapshot, LedgerOperation } from '../../../types';
+import { CAMPANA_GLOSSARY_ITEMS, CAMPANA_HELP } from '../constants/helpTexts';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type { CampanaPlayProps } from '../types';
 
@@ -677,11 +680,12 @@ export function CampanaPlayPanel({
                 {snapshot.level.publicDescription}
               </p>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-0.5">
-                <span>
-                  Objetivo de caída máxima (2.ª estrella):{' '}
+                <span className="inline-flex items-center gap-1">
+                  <span>Objetivo de caída máxima (2.ª estrella):</span>
                   <strong className="num font-semibold text-slate-900">
                     {formatPercent(snapshot.level.maxDrawdownLimit * 100, 0)} %
                   </strong>
+                  <HelpTooltip {...CAMPANA_HELP.maxDrawdown} />
                 </span>
                 <span>
                   Aportación mensual:{' '}
@@ -916,7 +920,10 @@ export function CampanaPlayPanel({
           </div>
 
           <div className="min-w-0 px-5 py-4 sm:px-6">
-            <dt className="text-xs text-white/60">Comisiones y custodia</dt>
+            <dt className="flex items-center gap-1.5 text-xs text-white/60">
+              <span>Comisiones y custodia</span>
+              <HelpTooltip {...CAMPANA_HELP.feesAndCustody} tone="dark" />
+            </dt>
             <dd className="num mt-1 text-lg sm:text-xl font-semibold">
               {eurExactFmt.format(cleanZero(totalCosts))}{' '}
               <span className="text-xs font-normal text-white/50">€</span>
@@ -950,9 +957,12 @@ export function CampanaPlayPanel({
           <Card.Root aria-label="Evolución base 100 de los activos disponibles">
             <Card.Header>
               <div className="space-y-0.5">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Evolución de precios (base 100 en Mes 1)
-                </h3>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Evolución de precios (base 100 en Mes 1)
+                  </h3>
+                  <HelpTooltip {...CAMPANA_HELP.base100} />
+                </div>
                 <p className="text-xs text-slate-600">
                   Curvas normalizadas desde <span className="num">Mes 1</span> hasta{' '}
                   <span className="num">{snapshot.monthLabel}</span>. Haz clic en una etiqueta para mostrar u ocultar su serie.
@@ -1241,9 +1251,20 @@ export function CampanaPlayPanel({
             }}
             budgetPresets={BUDGET_PRESETS}
             onSelectBudgetPreset={handleSelectBudgetPreset}
+            feeHelp={CAMPANA_HELP.orderFee}
+            fifoHelp={CAMPANA_HELP.fifoAndTaxes}
           />
         </div>
       </div>
+
+      {/* Guía conceptual desplegable (solo definiciones y reglas, sin contexto histórico) */}
+      <GlossaryPanel
+        id="campana-play-glossary"
+        title="Conceptos clave y reglas de la partida"
+        description="Ayuda conceptual sobre comisiones, custodia, dividendos, regla FIFO, caída máxima, plan automático y precios base 100."
+        items={CAMPANA_GLOSSARY_ITEMS}
+        defaultExpanded={false}
+      />
     </div>
   );
 }

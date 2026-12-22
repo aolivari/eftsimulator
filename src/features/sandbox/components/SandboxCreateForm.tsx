@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { AlertCircle, Check, Loader2 } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
-import { Badge, BufferedNumberInput, Button, Card, FormField, ViewTemplate } from '../../../shared/ui';
+import { Badge, BufferedNumberInput, Button, Card, FormField, HelpTooltip, ViewTemplate } from '../../../shared/ui';
 import { formatCurrency } from '../../../shared/utils';
+import { SANDBOX_HELP } from '../constants/helpTexts';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
 import type { SandboxCreateFormProps } from '../types';
 
@@ -170,6 +171,16 @@ export function SandboxCreateForm({ onCreated }: SandboxCreateFormProps) {
               <legend className="text-xs font-bold text-slate-700">
                 Bróker del simulador
               </legend>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span className="inline-flex items-center gap-1">
+                  <span>Comisión de compra y venta</span>
+                  <HelpTooltip {...SANDBOX_HELP.orderFee} />
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span>Comisión de custodia</span>
+                  <HelpTooltip {...SANDBOX_HELP.custody} />
+                </span>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {BROKER_CONFIGS.map((broker) => {
                   const selected = broker.id === brokerId;
