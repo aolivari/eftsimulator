@@ -5,6 +5,11 @@ import type {
   CampaignOrderResponseBody,
   CampaignStartResponseBody,
   CampaignStateResponseBody,
+  LiveChallengeAbandonResponseBody,
+  LiveChallengeOrderResponseBody,
+  LiveChallengeStartResponseBody,
+  LiveChallengeStateResponseBody,
+  LiveChallengesResponseBody,
 } from '../../../types';
 import type {
   AdvanceCampaignMonthInput,
@@ -12,7 +17,10 @@ import type {
   CampaignClientErrorCode,
   CampaignErrorCode,
   CampaignOrderInput,
+  LiveChallengeOrderInput,
+  LiveChallengeQuoteResponseBody,
   StartCampaignLevelInput,
+  StartLiveChallengeInput,
 } from '../types';
 
 const CAMPAIGN_ENDPOINT = '/api/sandbox';
@@ -35,11 +43,17 @@ const ERROR_MESSAGES: Record<CampaignErrorCode, string> = {
   invalid_operation: 'La operación solicitada no se puede aplicar a esta partida.',
   insufficient_cash: 'No hay suficiente efectivo ficticio disponible en esta partida.',
   insufficient_shares: 'No tienes participaciones suficientes de ese activo para vender.',
-  unknown_ticker: 'La clase de activo seleccionada no está disponible en este nivel.',
+  unknown_ticker: 'El instrumento o clase de activo seleccionada no está disponible en el simulador.',
+  invalid_currency: 'El instrumento seleccionado no cotiza en euros (EUR).',
+  price_unavailable: 'No se pudo obtener la cotización actual en EUR. Inténtalo de nuevo.',
   level_locked:
     'Este nivel todavía está bloqueado. Completa el nivel anterior con al menos 1 estrella para desbloquearlo.',
-  portfolio_not_found: 'No se encontró la partida de campaña solicitada.',
+  portfolio_not_found: 'No se encontró la partida o el reto solicitado.',
   portfolio_not_active: 'La partida ya ha finalizado o está archivada y no admite cambios.',
+  active_challenge_exists:
+    'Ya tienes un reto en vivo activo de este tipo. Ábrelo o abandónalo antes de empezar otro.',
+  challenge_finished:
+    'Este reto en vivo ya ha finalizado o está archivado y no admite operaciones.',
   duplicate: 'Esta operación ya se había registrado anteriormente.',
   corrupted_ledger: 'El libro de operaciones de la partida presenta una inconsistencia.',
   internal_error: 'Error interno en el servidor de la campaña. Inténtalo de nuevo.',
@@ -239,6 +253,101 @@ export async function advanceCampaignMonth(
   });
 }
 
+/** Obtiene los 3 retos en vivo, sus mejores estrellas y los retos actualmente abiertos (SBX-25). */
+export async function getLiveChallenges(): Promise<LiveChallengesResponseBody> {
+  return requestCampana<LiveChallengesResponseBody>(`${CAMPAIGN_ENDPOINT}?action=live_challenges`, {
+    method: 'GET',
+  });
+}
+
+/** Inicia un reto en vivo (`live_2w`, `live_1m` o `live_3m`) con 10.000 € iniciales ficticios. */
+export async function startLiveChallenge(
+  input: StartLiveChallengeInput,
+): Promise<LiveChallengeStartResponseBody> {
+  return requestCampana<LiveChallengeStartResponseBody>(CAMPAIGN_ENDPOINT, {
+    method: 'POST',
+    body: {
+      action: 'live_start',
+      challengeId: input.challengeId,
+      ...(input.brokerId ? { brokerId: input.brokerId } : {}),
+      creationKey: input.creationKey,
+    },
+  });
+}
+
+/** Obtiene el estado actual de un reto en vivo y lo cierra si ha vencido su fecha límite (`endsAt`). */
+export async function getLiveChallengeState(
+  portfolioId: string,
+): Promise<LiveChallengeStateResponseBody> {
+  return requestCampana<LiveChallengeStateResponseBody>(
+    `${CAMPAIGN_ENDPOINT}?action=live_state&portfolioId=${encodeURIComponent(portfolioId)}`,
+    { method: 'GET' },
+  );
+}
+
+/** Ejecuta una compra en EUR dentro de un reto en vivo activo al precio fijado por el servidor. */
+export async function buyLiveChallengeAsset(
+  input: LiveChallengeOrderInput,
+): Promise<LiveChallengeOrderResponseBody> {
+  return requestCampana<LiveChallengeOrderResponseBody>(CAMPAIGN_ENDPOINT, {
+    method: 'POST',
+    body: {
+      action: 'live_buy',
+      portfolioId: input.portfolioId,
+      ticker: input.ticker,
+      ...(input.shares !== undefined ? { shares: input.shares } : {}),
+      ...(input.budget !== undefined ? { budget: input.budget } : {}),
+      idempotencyKey: input.idempotencyKey,
+    },
+  });
+}
+
+/** Ejecuta una venta en EUR dentro de un reto en vivo activo al precio fijado por el servidor. */
+export async function sellLiveChallengeAsset(
+  input: LiveChallengeOrderInput,
+): Promise<LiveChallengeOrderResponseBody> {
+  return requestCampana<LiveChallengeOrderResponseBody>(CAMPAIGN_ENDPOINT, {
+    method: 'POST',
+    body: {
+      action: 'live_sell',
+      portfolioId: input.portfolioId,
+      ticker: input.ticker,
+      ...(input.shares !== undefined ? { shares: input.shares } : {}),
+      ...(input.sellAll ? { sellAll: true } : {}),
+      idempotencyKey: input.idempotencyKey,
+    },
+  });
+}
+
+/** Archiva un reto en vivo activo para permitir iniciar una nueva edición del mismo tipo. */
+export async function abandonLiveChallenge(
+  portfolioId: string,
+): Promise<LiveChallengeAbandonResponseBody> {
+  return requestCampana<LiveChallengeAbandonResponseBody>(CAMPAIGN_ENDPOINT, {
+    method: 'POST',
+    body: {
+      action: 'live_abandon',
+      portfolioId,
+    },
+  });
+}
+
+/** Consulta cotizaciones actuales en EUR del catálogo cerrado mediante `action=quote`. */
+export async function getLiveChallengeQuotes(
+  tickers: readonly string[],
+): Promise<LiveChallengeQuoteResponseBody> {
+  const cleaned = Array.from(
+    new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean)),
+  );
+  if (cleaned.length === 0) {
+    return { ok: true, quotes: {} };
+  }
+  return requestCampana<LiveChallengeQuoteResponseBody>(
+    `${CAMPAIGN_ENDPOINT}?action=quote&tickers=${encodeURIComponent(cleaned.join(','))}`,
+    { method: 'GET' },
+  );
+}
+
 export const campanaService = {
   getCampaignLevels,
   startCampaignLevel,
@@ -246,4 +355,11 @@ export const campanaService = {
   buyCampaignAsset,
   sellCampaignAsset,
   advanceCampaignMonth,
+  getLiveChallenges,
+  startLiveChallenge,
+  getLiveChallengeState,
+  buyLiveChallengeAsset,
+  sellLiveChallengeAsset,
+  abandonLiveChallenge,
+  getLiveChallengeQuotes,
 };
