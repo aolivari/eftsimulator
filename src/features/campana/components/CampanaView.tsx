@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Info, Loader2, RefreshCw, Star } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
 import { Badge, Button, Card, Tabs, ViewTemplate } from '../../../shared/ui';
-import { formatCurrency } from '../../../shared/utils';
-import type {
-  CampaignHistoryLevelId,
-  CampaignLevelsResponseBody,
-  CampaignStateSnapshot,
+import {
+  CAMPAIGN_HISTORY_LEVEL_IDS,
+  type CampaignHistoryLevelId,
+  type CampaignLevelsResponseBody,
+  type CampaignStateSnapshot,
 } from '../../../types';
 import { useAuth } from '../../cuentas';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type {
-  CampanaResultProps,
   CampanaViewProps,
   CampaignTabMode,
   CampaignViewScreen,
@@ -18,6 +17,7 @@ import type {
 import { CampanaGuestInvite } from './CampanaGuestInvite';
 import { CampanaLevelMap } from './CampanaLevelMap';
 import { CampanaPlayPanel } from './CampanaPlayPanel';
+import { CampanaResultPanel } from './CampanaResultPanel';
 
 const DEFAULT_BROKER_ID = 'myinvestor';
 
@@ -38,93 +38,6 @@ function getErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-function DefaultResultFallback({
-  snapshot,
-  result,
-  onBackToMap,
-  onReplayLevel,
-  replaying = false,
-}: CampanaResultProps) {
-  const levelId = snapshot.level.id as CampaignHistoryLevelId;
-  const excess = result.score.excessValue;
-  const excessClass =
-    excess > 0 ? 'text-emerald-700' : excess < 0 ? 'text-rose-700' : 'text-slate-500';
-
-  return (
-    <ViewTemplate.Section id="campana-result-fallback" variant="card">
-      <div className="p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-100 pb-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="emerald">Nivel completado</Badge>
-              <span className="text-xs text-slate-600">{result.reveal.periodLabel}</span>
-            </div>
-            <h3 className="text-base font-semibold text-slate-900">
-              {snapshot.level.publicTitle}: {result.reveal.historicalTitle}
-            </h3>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              {result.reveal.historicalContext}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0" aria-label={`${result.score.stars} de 3 estrellas`}>
-            {[1, 2, 3].map((slot) => (
-              <Star
-                key={slot}
-                className={`w-5 h-5 ${
-                  slot <= result.score.stars
-                    ? 'fill-slate-900 text-slate-900'
-                    : 'text-slate-300'
-                }`}
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-            ))}
-          </div>
-        </div>
-
-        <ViewTemplate.Grid cols={3}>
-          <div className="rounded-lg border border-slate-200 p-3.5">
-            <span className="text-xs text-slate-600 block">Valor final de tu cartera</span>
-            <span className="num text-lg font-semibold text-slate-900">
-              {formatCurrency(result.userMetrics.finalValue, 2)} €
-            </span>
-          </div>
-          <div className="rounded-lg border border-slate-200 p-3.5">
-            <span className="text-xs text-slate-600 block">Plan automático de referencia</span>
-            <span className="num text-lg font-semibold text-slate-900">
-              {formatCurrency(result.benchmarkMetrics.finalValue, 2)} €
-            </span>
-          </div>
-          <div className="rounded-lg border border-slate-200 p-3.5">
-            <span className="text-xs text-slate-600 block">Diferencia frente al plan</span>
-            <span className={`num text-lg font-semibold ${excessClass}`}>
-              {excess > 0 ? '+' : ''}
-              {formatCurrency(excess, 2)} €
-            </span>
-          </div>
-        </ViewTemplate.Grid>
-
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button type="button" variant="secondary" size="sm" onClick={onBackToMap}>
-            Volver al mapa de niveles
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={replaying}
-            onClick={() => onReplayLevel(levelId, snapshot.portfolio.brokerId)}
-          >
-            {replaying && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-            Repetir nivel
-          </Button>
-        </div>
-      </div>
-    </ViewTemplate.Section>
-  );
-}
-
 export function CampanaView({
   initialMode = 'history',
   onOpenAuth,
@@ -143,6 +56,9 @@ export function CampanaView({
 
   const [selectedBrokerId, setSelectedBrokerId] = useState<string>(DEFAULT_BROKER_ID);
   const [activeSnapshot, setActiveSnapshot] = useState<CampaignStateSnapshot | null>(null);
+  const [finishedSnapshotsByLevel, setFinishedSnapshotsByLevel] = useState<
+    Partial<Record<CampaignHistoryLevelId, CampaignStateSnapshot>>
+  >({});
 
   const [startingLevelId, setStartingLevelId] = useState<string | null>(null);
   const [continuingPortfolioId, setContinuingPortfolioId] = useState<string | null>(null);
@@ -157,10 +73,49 @@ export function CampanaView({
   const accessToken = auth.session?.access_token;
   const userId = auth.user?.id;
 
+  const rememberFinishedSnapshot = useCallback((snap: CampaignStateSnapshot) => {
+    if (snap.portfolio.status === 'finished' && snap.result) {
+      const levelId = snap.level.id as CampaignHistoryLevelId;
+      setFinishedSnapshotsByLevel((prev) => ({
+        ...prev,
+        [levelId]: snap,
+      }));
+    }
+  }, []);
+
+  const availableResultLevelIds = useMemo(
+    () => new Set(Object.keys(finishedSnapshotsByLevel) as CampaignHistoryLevelId[]),
+    [finishedSnapshotsByLevel],
+  );
+
+  const nextLevelForResult = useMemo(() => {
+    if (!activeSnapshot || activeSnapshot.portfolio.status !== 'finished' || !activeSnapshot.result) {
+      return null;
+    }
+    const currentId = activeSnapshot.level.id as CampaignHistoryLevelId;
+    const currentIdx = CAMPAIGN_HISTORY_LEVEL_IDS.indexOf(currentId);
+    if (currentIdx < 0 || currentIdx >= CAMPAIGN_HISTORY_LEVEL_IDS.length - 1) {
+      return null;
+    }
+    const nextId = CAMPAIGN_HISTORY_LEVEL_IDS[currentIdx + 1];
+    const unlockedInMap =
+      levelsData?.progress.find((item) => item.levelId === nextId)?.unlocked ?? false;
+    const unlockedByCurrentRun = activeSnapshot.result.score.stars >= 1;
+    if (!unlockedInMap && !unlockedByCurrentRun) {
+      return null;
+    }
+    const nextMeta = levelsData?.levels.find((lvl) => lvl.id === nextId);
+    return {
+      levelId: nextId,
+      publicTitle: nextMeta?.publicTitle ?? `Nivel ${currentIdx + 2}`,
+    };
+  }, [activeSnapshot, levelsData]);
+
   const loadLevels = useCallback(async () => {
     if (!auth.enabled || !userId || !accessToken) {
       setLevelsData(null);
       setActiveSnapshot(null);
+      setFinishedSnapshotsByLevel({});
       setScreen('map');
       setLoadError(null);
       setLoadingLevels(false);
@@ -188,6 +143,7 @@ export function CampanaView({
         if (active) {
           setLevelsData(null);
           setActiveSnapshot(null);
+          setFinishedSnapshotsByLevel({});
           setScreen('map');
           setLoadError(null);
           setActionError(null);
@@ -258,6 +214,7 @@ export function CampanaView({
         creationKey: pendingCreationKeyRef.current.key,
       });
       pendingCreationKeyRef.current = null;
+      rememberFinishedSnapshot(snap);
       setActiveSnapshot(snap);
       setScreen(snap.portfolio.status === 'finished' && snap.result ? 'result' : 'play');
       void loadLevels();
@@ -283,6 +240,7 @@ export function CampanaView({
         void loadLevels();
         return;
       }
+      rememberFinishedSnapshot(res);
       setActiveSnapshot(res);
       setScreen(res.portfolio.status === 'finished' && res.result ? 'result' : 'play');
     } catch (err: unknown) {
@@ -301,6 +259,7 @@ export function CampanaView({
     try {
       const res = await campanaService.getCampaignState(activeSnapshot.portfolio.id);
       if (res.portfolio) {
+        rememberFinishedSnapshot(res);
         setActiveSnapshot(res);
         setScreen(res.portfolio.status === 'finished' && res.result ? 'result' : 'play');
       } else {
@@ -319,9 +278,18 @@ export function CampanaView({
   };
 
   const handleFinished = (finishedSnapshot: CampaignStateSnapshot) => {
+    rememberFinishedSnapshot(finishedSnapshot);
     setActiveSnapshot(finishedSnapshot);
     setScreen('result');
     void loadLevels();
+  };
+
+  const handleViewLevelResult = (levelId: CampaignHistoryLevelId) => {
+    const cached = finishedSnapshotsByLevel[levelId];
+    if (!cached || !cached.result) return;
+    setActionError(null);
+    setActiveSnapshot(cached);
+    setScreen('result');
   };
 
   return (
@@ -412,6 +380,8 @@ export function CampanaView({
                   onContinueGame={(portfolioId) => void handleContinueGame(portfolioId)}
                   onReload={loadLevels}
                   reloading={loadingLevels}
+                  availableResultLevelIds={availableResultLevelIds}
+                  onViewResult={handleViewLevelResult}
                 />
               )}
 
@@ -446,26 +416,55 @@ export function CampanaView({
               )}
 
               {screen === 'result' && activeSnapshot && activeSnapshot.result && (
-                renderResultView ? (
-                  renderResultView({
-                    snapshot: activeSnapshot,
-                    result: activeSnapshot.result,
-                    onBackToMap: handleBackToMap,
-                    onReplayLevel: (levelId, brokerId) =>
-                      void handleStartLevel(levelId, brokerId),
-                    replaying: startingLevelId !== null,
-                  })
-                ) : (
-                  <DefaultResultFallback
-                    snapshot={activeSnapshot}
-                    result={activeSnapshot.result}
-                    onBackToMap={handleBackToMap}
-                    onReplayLevel={(levelId, brokerId) =>
-                      void handleStartLevel(levelId, brokerId)
-                    }
-                    replaying={startingLevelId !== null}
-                  />
-                )
+                <div className="space-y-3">
+                  {actionError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
+                    >
+                      <AlertCircle
+                        className="w-4 h-4 mt-0.5 shrink-0 text-rose-600"
+                        aria-hidden="true"
+                      />
+                      <p>{actionError}</p>
+                    </div>
+                  )}
+
+                  {renderResultView ? (
+                    renderResultView({
+                      snapshot: activeSnapshot,
+                      result: activeSnapshot.result,
+                      onBackToMap: handleBackToMap,
+                      onReplayLevel: (levelId, brokerId) =>
+                        void handleStartLevel(levelId, brokerId),
+                      replaying: startingLevelId === activeSnapshot.level.id,
+                      nextLevel: nextLevelForResult,
+                      onNextLevel: (nextId, brokerId) =>
+                        void handleStartLevel(nextId, brokerId),
+                      startingNextLevel:
+                        nextLevelForResult !== null &&
+                        startingLevelId === nextLevelForResult.levelId,
+                    })
+                  ) : (
+                    <CampanaResultPanel
+                      snapshot={activeSnapshot}
+                      result={activeSnapshot.result}
+                      onBackToMap={handleBackToMap}
+                      onReplayLevel={(levelId, brokerId) =>
+                        void handleStartLevel(levelId, brokerId)
+                      }
+                      replaying={startingLevelId === activeSnapshot.level.id}
+                      nextLevel={nextLevelForResult}
+                      onNextLevel={(nextId, brokerId) =>
+                        void handleStartLevel(nextId, brokerId)
+                      }
+                      startingNextLevel={
+                        nextLevelForResult !== null &&
+                        startingLevelId === nextLevelForResult.levelId
+                      }
+                    />
+                  )}
+                </div>
               )}
             </Tabs.Panel>
 

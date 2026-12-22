@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   Check,
   Loader2,
   Lock,
@@ -81,6 +82,8 @@ export function CampanaLevelMap({
   onContinueGame,
   onReload,
   reloading = false,
+  availableResultLevelIds,
+  onViewResult,
 }: CampanaLevelMapProps) {
   const [confirmTargetLevelId, setConfirmTargetLevelId] =
     useState<CampaignHistoryLevelId | null>(null);
@@ -439,20 +442,34 @@ export function CampanaLevelMap({
                       )}
 
                       {prog.unlocked && !isInProgress && prog.completed && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={isBusy}
-                          onClick={() => handleRequestStart(levelId)}
-                        >
-                          {isStartingThis ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                          ) : (
-                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        <>
+                          {onViewResult && availableResultLevelIds?.has(levelId) && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => onViewResult(levelId)}
+                            >
+                              <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              Ver resultado
+                            </Button>
                           )}
-                          {isStartingThis ? 'Iniciando…' : 'Repetir nivel'}
-                        </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => handleRequestStart(levelId)}
+                          >
+                            {isStartingThis ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            {isStartingThis ? 'Iniciando…' : 'Repetir nivel'}
+                          </Button>
+                        </>
                       )}
 
                       {prog.unlocked && !isInProgress && !prog.completed && (

@@ -100,6 +100,8 @@ export interface CampanaLevelMapProps {
   onContinueGame: (portfolioId: string) => void;
   onReload: () => Promise<void>;
   reloading?: boolean;
+  availableResultLevelIds?: ReadonlySet<CampaignHistoryLevelId>;
+  onViewResult?: (levelId: CampaignHistoryLevelId) => void;
 }
 
 /** Contrato de extensión para la pantalla completa de partida (SBX-23). */
@@ -118,6 +120,12 @@ export interface CampanaResultProps {
   onBackToMap: () => void;
   onReplayLevel: (levelId: CampaignHistoryLevelId, brokerId: string) => void;
   replaying?: boolean;
+  nextLevel?: {
+    levelId: CampaignHistoryLevelId;
+    publicTitle: string;
+  } | null;
+  onNextLevel?: (levelId: CampaignHistoryLevelId, brokerId: string) => void;
+  startingNextLevel?: boolean;
 }
 
 /** Contrato de extensión para la pestaña de retos en vivo (SBX-26). */
