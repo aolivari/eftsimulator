@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
-import { Badge, Button, Card, Tabs, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Tabs, ViewTemplate } from '../../../shared/ui';
 import {
   CAMPAIGN_HISTORY_LEVEL_IDS,
   type CampaignHistoryLevelId,
@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import { CampanaGuestInvite } from './CampanaGuestInvite';
 import { CampanaLevelMap } from './CampanaLevelMap';
+import { CampanaLivePanel } from './CampanaLivePanel';
 import { CampanaPlayPanel } from './CampanaPlayPanel';
 import { CampanaResultPanel } from './CampanaResultPanel';
 
@@ -468,7 +469,7 @@ export function CampanaView({
               )}
             </Tabs.Panel>
 
-            {/* Pestaña 2: Retos en vivo (hueco preparado para SBX-26) */}
+            {/* Pestaña 2: Retos en vivo (SBX-26) */}
             <Tabs.Panel value="live" className="mt-3">
               {renderLivePanel ? (
                 renderLivePanel({
@@ -477,34 +478,11 @@ export function CampanaView({
                   onOpenCalculator,
                 })
               ) : (
-                <ViewTemplate.Section id="campana-live-placeholder" variant="card">
-                  <Card.Body className="p-5 sm:p-6 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold text-slate-900">
-                            Retos con precios en vivo
-                          </h3>
-                          <Badge tone="slate">En preparación</Badge>
-                        </div>
-                        <p className="text-sm text-slate-600 leading-relaxed">
-                          Partidas temporales con 10.000 € ficticios sobre cotizaciones reales en euros (2 semanas, 1 mes y 3 meses), con el mismo sistema de 3 estrellas frente al plan automático.
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setTabMode('history')}
-                      >
-                        Ir a la máquina del tiempo
-                      </Button>
-                    </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Esta sección se activará con la interfaz de retos temporales en vivo. Mientras tanto puedes jugar los cinco niveles históricos de la máquina del tiempo.
-                    </p>
-                  </Card.Body>
-                </ViewTemplate.Section>
+                <CampanaLivePanel
+                  onBackToHistory={() => setTabMode('history')}
+                  onOpenAuth={onOpenAuth}
+                  onOpenCalculator={onOpenCalculator}
+                />
               )}
             </Tabs.Panel>
           </Tabs.Root>
