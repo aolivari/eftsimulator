@@ -41,6 +41,6 @@ having count(*) > 1;
 El script también renombra `level` en las partidas de campaña existentes; las estrellas y el progreso se conservan.
 
 ## Cómo revisarlo
-- `npm run test:sandbox`: 211/211 (bloque "SBX-28 · Revisión de trampas y seguridad").
+- `npm run test:sandbox`: 213/213 (bloque "SBX-28 · Revisión de trampas y seguridad").
 - `npx tsc -b`, `npm run lint`, `npm run build` y la comprobación de tipos de `api/` de AGENTS.md: sin errores.
 - En la web, en la pestaña Campaña, el mapa de niveles funciona igual y en la pestaña Red solo aparecen ids `nivel_N`.
