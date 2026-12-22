@@ -253,6 +253,20 @@ alter table public.sandbox_portfolios
 create index if not exists sandbox_portfolios_user_idx
   on public.sandbox_portfolios (user_id, status, created_at desc);
 
+-- Identificadores opacos de los niveles de la máquina del tiempo (SBX-28): el id del nivel viaja al
+-- navegador durante la partida y antes era el año de la crisis ('2008', '2020'...), lo que revelaba el
+-- periodo oculto. Migración idempotente de las filas antiguas; las estrellas y el progreso se conservan.
+update public.sandbox_portfolios
+   set level = case level
+                 when '2008' then 'nivel_1'
+                 when '2011' then 'nivel_2'
+                 when '2013-2017' then 'nivel_3'
+                 when '2020' then 'nivel_4'
+                 when '2022' then 'nivel_5'
+               end
+ where mode = 'campaign_history'
+   and level in ('2008', '2011', '2013-2017', '2020', '2022');
+
 -- Saneamiento previo idempotente antes de crear los índices únicos parciales (SBX-28):
 -- si existiera más de una cartera activa por (user_id, mode) en sandbox/campaign_history o por
 -- (user_id, level) en campaign_live, conserva activa la más reciente y archiva las anteriores.

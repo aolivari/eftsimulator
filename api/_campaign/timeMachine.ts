@@ -1345,6 +1345,25 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
       return fail(statusForRejection(checkAppend.code), checkAppend.code, checkAppend.reason);
     }
 
+    // SBX-28: si un `campaign_advance` o un cierre simultáneo cambió el mes o el estado mientras se
+    // calculaba la orden, se rechaza en lugar de ejecutarla con el precio de un mes que ya pasó.
+    // Queda una ventana residual entre esta lectura y la RPC (riesgo aceptado: ver el Registro de SBX-28).
+    const fresh = await store.findPortfolioById(userId, record.portfolio.id);
+    if (!fresh || fresh.portfolio.status !== 'active') {
+      return fail(
+        409,
+        'portfolio_not_active',
+        'La partida ya ha finalizado o está archivada y no admite cambios.',
+      );
+    }
+    if ((fresh.portfolio.simulatedMonth ?? 1) !== (record.portfolio.simulatedMonth ?? 1)) {
+      return fail(
+        409,
+        'invalid_advance',
+        'La partida avanzó de mes mientras se procesaba la orden; recarga el estado antes de operar.',
+      );
+    }
+
     const appendRes = await store.appendOperations({
       userId,
       portfolioId: record.portfolio.id,
