@@ -60,6 +60,10 @@ export interface UpdatePortfolioInput {
   stars?: CampaignStars | null;
   scoreSummary?: CampaignScoreResult | null;
   finishedAt?: IsoDateTime | null;
+  /** Precondición atómica opcional sobre `status` (bloqueo optimista CAS, SBX-28). */
+  expectedStatus?: PortfolioStatus;
+  /** Precondición atómica opcional sobre `simulated_month` (bloqueo optimista CAS, SBX-28). */
+  expectedSimulatedMonth?: number | null;
 }
 
 export interface SandboxStore {
@@ -153,6 +157,7 @@ export function createSupabaseSandboxStore(env: SupabaseSandboxEnv): SandboxStor
         .maybeSingle();
 
       if (error) {
+        if ((error as { code?: string }).code === '22P02') return null;
         throw new Error(`No se pudo leer la cartera: ${error.message}`);
       }
       return data ? mapPortfolioRow(data as SandboxPortfolioRow) : null;
@@ -182,6 +187,7 @@ export function createSupabaseSandboxStore(env: SupabaseSandboxEnv): SandboxStor
         .order('created_at', { ascending: true });
 
       if (error) {
+        if ((error as { code?: string }).code === '22P02') return [];
         throw new Error(`No se pudieron leer las operaciones de la cartera: ${error.message}`);
       }
       const rows = sortOperationRows((data ?? []) as SandboxOperationRow[]);
@@ -233,15 +239,26 @@ export function createSupabaseSandboxStore(env: SupabaseSandboxEnv): SandboxStor
         return this.findPortfolioById(input.userId, input.portfolioId);
       }
 
-      const { data, error } = await admin
+      let query = admin
         .from('sandbox_portfolios')
         .update(patch)
         .eq('user_id', input.userId)
-        .eq('id', input.portfolioId)
-        .select(PORTFOLIO_COLUMNS)
-        .maybeSingle();
+        .eq('id', input.portfolioId);
+
+      if (input.expectedStatus !== undefined) {
+        query = query.eq('status', input.expectedStatus);
+      }
+      if (input.expectedSimulatedMonth !== undefined) {
+        query =
+          input.expectedSimulatedMonth === null
+            ? query.is('simulated_month', null)
+            : query.eq('simulated_month', input.expectedSimulatedMonth);
+      }
+
+      const { data, error } = await query.select(PORTFOLIO_COLUMNS).maybeSingle();
 
       if (error) {
+        if ((error as { code?: string }).code === '22P02') return null;
         throw new Error(`No se pudo actualizar la cartera: ${error.message}`);
       }
       return data ? mapPortfolioRow(data as SandboxPortfolioRow) : null;

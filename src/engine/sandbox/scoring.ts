@@ -72,12 +72,18 @@ export const ASSET_CLASS_BY_CAMPAIGN_TICKER: Readonly<Record<string, AssetClass>
 
 /** Devuelve el ticker anónimo de campaña correspondiente a una clase de activo. */
 export function getCampaignAssetTicker(assetClass: AssetClass): string {
+  if (!Object.prototype.hasOwnProperty.call(CAMPAIGN_ASSET_TICKERS, assetClass)) {
+    throw new Error(`scoring: clase de activo desconocida (${String(assetClass)}).`);
+  }
   return CAMPAIGN_ASSET_TICKERS[assetClass];
 }
 
 /** Devuelve la clase de activo asociada a un ticker anónimo de campaña, o `undefined`. */
 export function getAssetClassFromCampaignTicker(ticker: string): AssetClass | undefined {
-  return ASSET_CLASS_BY_CAMPAIGN_TICKER[ticker.trim().toUpperCase()];
+  const key = ticker.trim().toUpperCase();
+  return Object.prototype.hasOwnProperty.call(ASSET_CLASS_BY_CAMPAIGN_TICKER, key)
+    ? ASSET_CLASS_BY_CAMPAIGN_TICKER[key]
+    : undefined;
 }
 
 /** Comprueba si un ticker corresponde a uno de los instrumentos anónimos de campaña (`CMP_*`). */
@@ -349,7 +355,7 @@ export function bestStarsByLevel(
   for (const attempt of attempts) {
     if (!attempt.levelId) continue;
     assertValidStars(attempt.stars);
-    const prev = out[attempt.levelId];
+    const prev = Object.prototype.hasOwnProperty.call(out, attempt.levelId) ? out[attempt.levelId] : undefined;
     if (prev === undefined || attempt.stars > prev) {
       out[attempt.levelId] = attempt.stars;
     }
@@ -373,7 +379,7 @@ export function buildCampaignProgress<TId extends string = CampaignHistoryLevelI
   let canUnlockNext = true;
 
   orderedLevelIds.forEach((levelId, index) => {
-    const rawStars = bestStars[levelId] ?? 0;
+    const rawStars = Object.prototype.hasOwnProperty.call(bestStars, levelId) ? (bestStars[levelId] ?? 0) : 0;
     assertValidStars(rawStars);
     const unlocked = index === 0 ? true : canUnlockNext;
     const completed = rawStars >= CAMPAIGN_UNLOCK_MIN_STARS;

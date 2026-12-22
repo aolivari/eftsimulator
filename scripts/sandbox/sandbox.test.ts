@@ -2795,7 +2795,7 @@ describe('SBX-20 · Niveles y puntuación de la campaña', () => {
     });
 
     it('el nivel 2008 arranca en 2008-03 (primer mes de ACWI sin relleno) y captura otoño de 2008 y suelo de 2009', () => {
-      const level2008 = getCampaignHistoryLevel('2008');
+      const level2008 = getCampaignHistoryLevel('nivel_1');
       assert.ok(level2008);
       assert.equal(level2008.startMonth, '2008-03');
       // Verificamos que justo el mes anterior (2008-02) es null en global_equity, justificando el inicio en 2008-03.
@@ -2890,11 +2890,11 @@ describe('SBX-20 · Niveles y puntuación de la campaña', () => {
       }
 
       const winningAllocations: Record<string, Record<string, number>> = {
-        '2008': { global_equity: 0.6, bonds: 0.4 },
-        '2011': { global_equity: 0.6, bonds: 0.4 },
-        '2013-2017': { global_equity: 1 },
-        '2020': { global_equity: 1 },
-        '2022': { global_equity: 0.5, gold: 0.25, cash: 0.25 },
+        'nivel_1': { global_equity: 0.6, bonds: 0.4 },
+        'nivel_2': { global_equity: 0.6, bonds: 0.4 },
+        'nivel_3': { global_equity: 1 },
+        'nivel_4': { global_equity: 1 },
+        'nivel_5': { global_equity: 0.5, gold: 0.25, cash: 0.25 },
       };
 
       for (const level of CAMPAIGN_HISTORY_LEVELS) {
@@ -2920,39 +2920,39 @@ describe('SBX-20 · Niveles y puntuación de la campaña', () => {
       assert.deepEqual(
         progress.map((p) => [p.levelId, p.unlocked, p.bestStars, p.completed]),
         [
-          ['2008', true, 0, false],
-          ['2011', false, 0, false],
-          ['2013-2017', false, 0, false],
-          ['2020', false, 0, false],
-          ['2022', false, 0, false],
+          ['nivel_1', true, 0, false],
+          ['nivel_2', false, 0, false],
+          ['nivel_3', false, 0, false],
+          ['nivel_4', false, 0, false],
+          ['nivel_5', false, 0, false],
         ],
       );
-      assert.equal(isCampaignLevelUnlocked('2008', {}), true);
-      assert.equal(isCampaignLevelUnlocked('2011', {}), false);
+      assert.equal(isCampaignLevelUnlocked('nivel_1', {}), true);
+      assert.equal(isCampaignLevelUnlocked('nivel_2', {}), false);
       assert.equal(isCampaignLevelUnlocked('inexistente', {}), false);
-      assert.equal(nextUnlockedCampaignLevel({}), '2008');
+      assert.equal(nextUnlockedCampaignLevel({}), 'nivel_1');
       assert.deepEqual(totalCampaignStars({}), { earned: 0, maxPossible: 15 });
     });
 
     it('0 estrellas (partida a medias) no desbloquea el siguiente nivel; 1 estrella o más sí', () => {
-      assert.equal(isCampaignLevelUnlocked('2011', { '2008': 0 }), false);
-      assert.equal(isCampaignLevelUnlocked('2011', { '2008': 1 }), true);
-      assert.equal(isCampaignLevelUnlocked('2013-2017', { '2008': 1 }), false);
+      assert.equal(isCampaignLevelUnlocked('nivel_2', { 'nivel_1': 0 }), false);
+      assert.equal(isCampaignLevelUnlocked('nivel_2', { 'nivel_1': 1 }), true);
+      assert.equal(isCampaignLevelUnlocked('nivel_3', { 'nivel_1': 1 }), false);
 
-      const partial = { '2008': 2 as const, '2011': 1 as const, '2013-2017': 3 as const };
-      assert.equal(isCampaignLevelUnlocked('2020', partial), true);
-      assert.equal(isCampaignLevelUnlocked('2022', partial), false);
-      assert.equal(nextUnlockedCampaignLevel(partial), '2020');
+      const partial = { 'nivel_1': 2 as const, 'nivel_2': 1 as const, 'nivel_3': 3 as const };
+      assert.equal(isCampaignLevelUnlocked('nivel_4', partial), true);
+      assert.equal(isCampaignLevelUnlocked('nivel_5', partial), false);
+      assert.equal(nextUnlockedCampaignLevel(partial), 'nivel_4');
       assert.deepEqual(totalCampaignStars(partial), { earned: 6, maxPossible: 15 });
 
-      const allDone = { ...partial, '2020': 1 as const, '2022': 2 as const };
-      assert.equal(isCampaignLevelUnlocked('2022', allDone), true);
+      const allDone = { ...partial, 'nivel_4': 1 as const, 'nivel_5': 2 as const };
+      assert.equal(isCampaignLevelUnlocked('nivel_5', allDone), true);
       assert.equal(nextUnlockedCampaignLevel(allDone), null);
       assert.deepEqual(totalCampaignStars(allDone), { earned: 9, maxPossible: 15 });
     });
 
     it('no permite saltos en la cadena si un nivel previo no tiene estrellas', () => {
-      const broken = { '2008': 0 as const, '2011': 3 as const };
+      const broken = { 'nivel_1': 0 as const, 'nivel_2': 3 as const };
       const progress = buildCampaignProgress(broken);
       assert.equal(progress[0].unlocked, true);
       assert.equal(progress[1].unlocked, false);
@@ -2961,13 +2961,13 @@ describe('SBX-20 · Niveles y puntuación de la campaña', () => {
 
     it('bestStarsByLevel conserva el mejor resultado aunque se repita un nivel con peor puntuación', () => {
       const best = bestStarsByLevel([
-        { levelId: '2008', stars: 1 },
-        { levelId: '2008', stars: 3 },
-        { levelId: '2008', stars: 0 },
-        { levelId: '2011', stars: 2 },
+        { levelId: 'nivel_1', stars: 1 },
+        { levelId: 'nivel_1', stars: 3 },
+        { levelId: 'nivel_1', stars: 0 },
+        { levelId: 'nivel_2', stars: 2 },
       ]);
-      assert.deepEqual(best, { '2008': 3, '2011': 2 });
-      assert.equal(isCampaignLevelUnlocked('2013-2017', best), true);
+      assert.deepEqual(best, { 'nivel_1': 3, 'nivel_2': 2 });
+      assert.equal(isCampaignLevelUnlocked('nivel_3', best), true);
     });
   });
 
@@ -4259,7 +4259,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // Nivel 2 bloqueado de inicio
     const lockedRes = await sbx21_callApi(store, 'POST', 'tok-lucia', {
       action: 'campaign_start',
-      levelId: '2011',
+      levelId: 'nivel_2',
       creationKey: 'start-2011-locked',
     });
     sbx21_assert.equal(lockedRes.status, 403);
@@ -4268,7 +4268,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // GET prohibido en campaign_start
     const getStart = await sbx21_callApi(store, 'GET', 'tok-lucia', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       creationKey: 'start-get',
     });
     sbx21_assert.equal(getStart.status, 405);
@@ -4276,7 +4276,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // Inicia Nivel 1 (ignora importes arbitrarios, impone 10.000 € + 300 €/mes)
     const start1 = await sbx21_callApi(store, 'POST', 'tok-lucia', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       brokerId: 'myinvestor',
       initialCapital: 999999,
       monthlyContribution: 0,
@@ -4293,7 +4293,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // Idempotencia con misma creationKey
     const start1Dup = await sbx21_callApi(store, 'POST', 'tok-lucia', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       creationKey: 'run-2008-1',
     });
     sbx21_assert.equal(start1Dup.status, 200);
@@ -4303,7 +4303,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // Iniciar otra partida archiva la anterior
     const start2 = await sbx21_callApi(store, 'POST', 'tok-lucia', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       creationKey: 'run-2008-2',
     });
     sbx21_assert.equal(start2.status, 201);
@@ -4329,12 +4329,12 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
   sbx21_it('oculta estrictamente meses futuros, fechas reales y tickers reales mientras status === active y normaliza base 100', async () => {
     const { store } = sbx21_createMemoryStore({ 'tok-eva': 'user-eva' });
     const dataset = sbx21_timeMachineMod.loadCampaignSeriesDataset();
-    const levelDef = sbx21_levelsMod.getCampaignHistoryLevel('2008')!;
+    const levelDef = sbx21_levelsMod.getCampaignHistoryLevel('nivel_1')!;
     const idxStart = dataset.meses.indexOf(levelDef.startMonth);
 
     const startRes = await sbx21_callApi(store, 'POST', 'tok-eva', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       creationKey: 'hide-check-1',
     });
     const body1 = startRes.body as sbx21_CampaignStartResponseBody;
@@ -4393,7 +4393,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // Usa ing_inactive (4,84 € de custodia trimestral por ETF en cartera si hay posición abierta)
     const startRes = await sbx21_callApi(store, 'POST', 'tok-marc', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       brokerId: 'ing_inactive',
       creationKey: 'adv-custody-1',
     });
@@ -4528,7 +4528,7 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     // Partida 1 (2008): compra oro en Mes 1 y bonos después -> baja caída y supera al plan automático -> 3 estrellas
     const startRes = await sbx21_callApi(store, 'POST', 'tok-nora', {
       action: 'campaign_start',
-      levelId: '2008',
+      levelId: 'nivel_1',
       brokerId: 'myinvestor',
       creationKey: 'win-2008-3stars',
     });
@@ -4616,18 +4616,18 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     });
     sbx21_assert.equal(advAfterFinish.status, 409);
 
-    // Verifica que Nivel 2 ('2011') quedó desbloqueado y Nivel 3 ('2013-2017') sigue cerrado
+    // Verifica que Nivel 2 ('nivel_2') quedó desbloqueado y Nivel 3 ('nivel_3') sigue cerrado
     const levelsRes = await sbx21_callApi(store, 'GET', 'tok-nora', { action: 'campaign_levels' });
     const levelsBody = levelsRes.body as sbx21_CampaignLevelsResponseBody;
-    sbx21_assert.equal(levelsBody.bestStars['2008'], 3);
-    sbx21_assert.equal(levelsBody.progress[1].levelId, '2011');
+    sbx21_assert.equal(levelsBody.bestStars['nivel_1'], 3);
+    sbx21_assert.equal(levelsBody.progress[1].levelId, 'nivel_2');
     sbx21_assert.equal(levelsBody.progress[1].unlocked, true);
     sbx21_assert.equal(levelsBody.progress[2].unlocked, false);
 
-    // Partida 2 (Nivel 2 '2011'): 100% Bolsa mundial -> supera la caída límite del 15% (~18%) -> 1 estrella
+    // Partida 2 (Nivel 2 'nivel_2'): 100% Bolsa mundial -> supera la caída límite del 15% (~18%) -> 1 estrella
     const start2 = await sbx21_callApi(store, 'POST', 'tok-nora', {
       action: 'campaign_start',
-      levelId: '2011',
+      levelId: 'nivel_2',
       brokerId: 'myinvestor',
       creationKey: 'run-2011-1star',
     });
@@ -4658,10 +4658,10 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     sbx21_assert.equal(fin2Body.result?.score.stars, 1);
     sbx21_assert.equal(fin2Body.result?.score.criteria.withinDrawdownLimit, false);
 
-    // Partida 3 (Nivel 3 '2013-2017' ya desbloqueado): mantener 100% efectivo -> caída 0 <= 16% pero inferior al plan automático -> 2 estrellas
+    // Partida 3 (Nivel 3 'nivel_3' ya desbloqueado): mantener 100% efectivo -> caída 0 <= 16% pero inferior al plan automático -> 2 estrellas
     const start3 = await sbx21_callApi(store, 'POST', 'tok-nora', {
       action: 'campaign_start',
-      levelId: '2013-2017',
+      levelId: 'nivel_3',
       brokerId: 'myinvestor',
       creationKey: 'run-2013-2stars',
     });
@@ -6461,3 +6461,643 @@ describe('SBX-29 · Cumplimiento legal, educativo y visual', () => {
 
 
 
+
+// ─── SBX-28 · Revisión de trampas y seguridad ─────────────────────────────────
+// Intenta romper el sandbox, la máquina del tiempo y los retos en vivo: precio falso, peticiones
+// simultáneas, cartera ajena, meses futuros y operar en partidas o retos terminados.
+// Los almacenes en memoria se envuelven para emular las garantías de Supabase que el servicio da por
+// hechas: `updatePortfolio` condicional (`expectedStatus` / `expectedSimulatedMonth`) y los índices
+// únicos parciales de cartera activa (`sandbox_one_active_per_user_idx`, `sandbox_one_active_live_per_level_idx`).
+
+const { CAMPAIGN_HISTORY_LEVEL_IDS: sbx28_HISTORY_IDS } = await import('../../src/types/sandbox.ts');
+const { CAMPAIGN_HISTORY_LEVELS: sbx28_HISTORY_LEVELS } = await import('../../api/_campaign/levels.ts');
+const { MAX_LEDGER_EUR: sbx28_MAX_LEDGER_EUR } = await import('../../src/engine/sandbox/ledger.ts');
+const { quoteBrokerBuy: sbx28_quoteBrokerBuy } = await import('../../src/engine/sandbox/orders.ts');
+
+type Sbx28Body = { ok: boolean; code?: string; [key: string]: unknown };
+type Sbx28Res = { status: number; body: unknown };
+
+/** Barrera: retiene las N primeras llamadas a `updatePortfolio` hasta que llegan todas (fuerza la carrera). */
+function sbx28_createBarrier() {
+  let pending: Array<() => void> = [];
+  let expected = 0;
+  return {
+    arm(n: number) {
+      expected = n;
+      pending = [];
+    },
+    async wait() {
+      if (expected <= 0) return;
+      await new Promise<void>((resolve) => {
+        pending.push(resolve);
+        if (pending.length >= expected) {
+          expected = 0;
+          const all = pending;
+          pending = [];
+          for (const r of all) r();
+        }
+      });
+    },
+  };
+}
+
+/** Envuelve el almacén de SBX-21 con las garantías atómicas de Supabase (CAS + índices únicos). */
+function sbx28_createCampaignStore(tokens: Record<string, string>) {
+  const mem = sbx21_createMemoryStore(tokens);
+  const base = mem.store;
+  const barrier = sbx28_createBarrier();
+  const store: sbx21_SandboxStore = {
+    ...base,
+    async createPortfolio(input) {
+      const sameKey = [...mem.portfolios.values()].some(
+        (p) => p.user_id === input.userId && p.creation_key === input.creationKey,
+      );
+      if (!sameKey) {
+        const clash = [...mem.portfolios.values()].some(
+          (p) =>
+            p.user_id === input.userId &&
+            p.status === 'active' &&
+            p.mode === input.mode &&
+            (input.mode !== 'campaign_live' || p.level === (input.level ?? null)),
+        );
+        if (clash) {
+          return {
+            ok: false,
+            code: input.mode === 'campaign_live' ? 'active_challenge_exists' : 'active_portfolio_exists',
+            reason: 'Índice único parcial de cartera activa.',
+          };
+        }
+      }
+      return base.createPortfolio(input);
+    },
+    async updatePortfolio(input) {
+      await barrier.wait();
+      const pf = mem.portfolios.get(input.portfolioId);
+      if (!pf || pf.user_id !== input.userId) return null;
+      if (input.expectedStatus !== undefined && pf.status !== input.expectedStatus) return null;
+      if (input.expectedSimulatedMonth !== undefined && pf.simulated_month !== input.expectedSimulatedMonth) {
+        return null;
+      }
+      return base.updatePortfolio(input);
+    },
+  };
+  return { ...mem, store, barrier };
+}
+
+/** Harness de SBX-25 (sandbox y retos en vivo) con las mismas garantías atómicas. */
+function sbx28_createLiveHarness(options: Parameters<typeof sbx25_createLiveHarness>[0]) {
+  const harness = sbx25_createLiveHarness(options);
+  const base = harness.deps.store!;
+  const store: sbx25_SandboxStore = {
+    ...base,
+    async createPortfolio(input) {
+      const recs = [...harness.portfolios.values()];
+      const sameKey = recs.some((r) => r.portfolio.userId === input.userId && r.creationKey === input.creationKey);
+      if (!sameKey) {
+        const clash = recs.some(
+          (r) =>
+            r.portfolio.userId === input.userId &&
+            r.portfolio.status === 'active' &&
+            r.portfolio.mode === input.mode &&
+            (input.mode !== 'campaign_live' || r.portfolio.level === (input.level ?? null)),
+        );
+        if (clash) {
+          return {
+            ok: false,
+            code: input.mode === 'campaign_live' ? 'active_challenge_exists' : 'active_portfolio_exists',
+            reason: 'Índice único parcial de cartera activa.',
+          };
+        }
+      }
+      return base.createPortfolio(input);
+    },
+    async updatePortfolio(input) {
+      const rec = harness.portfolios.get(input.portfolioId);
+      if (!rec || rec.portfolio.userId !== input.userId) return null;
+      if (input.expectedStatus !== undefined && rec.portfolio.status !== input.expectedStatus) return null;
+      if (
+        input.expectedSimulatedMonth !== undefined &&
+        (rec.portfolio.simulatedMonth ?? null) !== input.expectedSimulatedMonth
+      ) {
+        return null;
+      }
+      return base.updatePortfolio(input);
+    },
+  };
+  return { ...harness, deps: { ...harness.deps, store } };
+}
+
+async function sbx28_post(
+  deps: sbx25_SandboxServiceDeps,
+  token: string,
+  body: Record<string, unknown>,
+): Promise<Sbx28Res> {
+  return sbx25_handleSandboxRequest(
+    { method: 'POST', authorizationHeader: `Bearer ${token}`, query: {}, body },
+    deps,
+  );
+}
+
+const sbx28_code = (res: Sbx28Res): string | undefined => (res.body as Sbx28Body).code;
+
+/** Fechas reales `YYYY-MM` de 2006 en adelante (las sintéticas de campaña empiezan en 2000-01). */
+const SBX28_REAL_MONTH_RE = /"20(0[6-9]|[12]\d)-\d\d/;
+const SBX28_REAL_TICKERS = ['ACWI', 'SPY', 'QQQ', 'AGG', 'GLD', 'XLP', 'BIL'];
+
+async function sbx28_startCampaign(store: sbx21_SandboxStore, token: string, key: string) {
+  const res = await sbx21_callApi(store, 'POST', token, {
+    action: 'campaign_start',
+    levelId: 'nivel_1',
+    creationKey: key,
+  });
+  sbx21_assert.equal(res.status, 201);
+  return (res.body as sbx21_CampaignStartResponseBody).portfolio.id;
+}
+
+async function sbx28_advanceTo(store: sbx21_SandboxStore, token: string, portfolioId: string, month: number) {
+  for (;;) {
+    const st = await sbx21_callApi(store, 'GET', token, { action: 'campaign_state', portfolioId });
+    const snap = st.body as sbx21_CampaignStateSnapshot;
+    if (snap.simulatedMonth >= month) return snap;
+    const step = month - snap.simulatedMonth >= 3 ? 3 : 1;
+    const adv = await sbx21_callApi(store, 'POST', token, { action: 'campaign_advance', portfolioId, months: step });
+    sbx21_assert.equal(adv.status, 200);
+  }
+}
+
+describe('SBX-28 · Revisión de trampas y seguridad', () => {
+  describe('Precio falso', () => {
+    it('sandbox: ignora price, amount, fee, executedAt y userId enviados por el cliente', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: {},
+      });
+      const created = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'create',
+        brokerId: 'myinvestor',
+        initialCapital: 10_000,
+        monthlyContribution: 0,
+        creationKey: 'sbx28-fake-1',
+        userId: 'u2',
+      });
+      assert.equal(created.status, 201);
+      const portfolio = (created.body as { portfolio: { id: string; userId: string } }).portfolio;
+      assert.equal(portfolio.userId, 'u1');
+
+      const res = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'buy',
+        ticker: 'VWCE',
+        shares: 50,
+        price: 0.01,
+        amount: 0.5,
+        fee: 0,
+        executedAt: '2000-01-01T00:00:00.000Z',
+        userId: 'u2',
+        idempotencyKey: 'sbx28-fake-buy',
+      });
+      assert.equal(res.status, 200);
+      const op = (res.body as { operation: BuyOperation }).operation;
+      assert.equal(op.price, 100);
+      assert.equal(op.amount, 5000);
+      assert.equal(op.executedAt, '2026-03-02T10:00:00.000Z');
+      assert.ok((res.body as { state: LedgerState }).state.cash <= 5000);
+    });
+
+    it('sandbox: el motor rechaza importes y precios fuera de rango aunque llegaran de un proveedor corrupto', () => {
+      const state = derive([deposit(10_000)]);
+      const huge = sbx28_quoteBrokerBuy(state, { brokerId: 'myinvestor', ticker: 'VWCE', price: 1e12, shares: 1 });
+      assert.equal(huge.ok, false);
+      const overflow = sbx28_quoteBrokerBuy(state, {
+        brokerId: 'myinvestor',
+        ticker: 'VWCE',
+        price: 100,
+        budget: sbx28_MAX_LEDGER_EUR * 10,
+      });
+      assert.equal(overflow.ok, false);
+    });
+
+    it('máquina del tiempo: el precio sale de la serie del servidor en simulatedMonth, no de price ni month del cliente', async () => {
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-cmp-price');
+      const snap = await sbx28_advanceTo(store, 'tok-a', pid, 4);
+      const asset = snap.assets.find((a) => a.ticker === 'CMP_GLOBAL_EQUITY')!;
+
+      const res = await sbx21_callApi(store, 'POST', 'tok-a', {
+        action: 'campaign_buy',
+        portfolioId: pid,
+        ticker: 'CMP_GLOBAL_EQUITY',
+        shares: 10,
+        price: 1,
+        month: 1,
+        simulatedMonth: 22,
+        fee: 0,
+        idempotencyKey: 'sbx28-cmp-buy',
+      });
+      assert.equal(res.status, 200);
+      const body = res.body as sbx21_CampaignOrderResponseBody;
+      assert.equal(body.operation.type, 'buy');
+      assert.equal((body.operation as BuyOperation).price, asset.currentPrice);
+      assert.equal(body.simulatedMonth, 4);
+    });
+
+    it('retos en vivo: el precio es la cotización del servidor aunque el cliente envíe otro', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+      });
+      const start = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_start',
+        challengeId: 'live_1m',
+        creationKey: 'sbx28-live-price',
+      });
+      const pid = (start.body as sbx25_LiveStartBody).portfolio.id;
+      const res = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_buy',
+        portfolioId: pid,
+        ticker: 'VWCE',
+        shares: 10,
+        price: 1,
+        idempotencyKey: 'sbx28-live-buy',
+      });
+      assert.equal(res.status, 200);
+      assert.equal(((res.body as sbx25_LiveOrderBody).operation as BuyOperation).price, 100);
+    });
+  });
+
+  describe('Peticiones simultáneas', () => {
+    it('sandbox: dos compras simultáneas con la misma idempotencyKey generan una sola operación', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: {},
+      });
+      await sbx28_post(h.deps, 'tok-u1', {
+        action: 'create',
+        brokerId: 'myinvestor',
+        initialCapital: 10_000,
+        monthlyContribution: 0,
+        creationKey: 'sbx28-c1',
+      });
+      const order = { action: 'buy', ticker: 'VWCE', shares: 10, idempotencyKey: 'sbx28-same-key' };
+      const [a, b] = await Promise.all([sbx28_post(h.deps, 'tok-u1', order), sbx28_post(h.deps, 'tok-u1', order)]);
+      assert.equal(a.status, 200);
+      assert.equal(b.status, 200);
+      const state = await sbx28_post(h.deps, 'tok-u1', { action: 'state' });
+      const buys = (state.body as { operations: LedgerOperation[] }).operations.filter((op) => op.type === 'buy');
+      assert.equal(buys.length, 1);
+    });
+
+    it('sandbox: dos compras simultáneas que juntas superan el efectivo dejan pasar solo una', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: {},
+      });
+      await sbx28_post(h.deps, 'tok-u1', {
+        action: 'create',
+        brokerId: 'myinvestor',
+        initialCapital: 10_000,
+        monthlyContribution: 0,
+        creationKey: 'sbx28-c2',
+      });
+      const results = await Promise.all([
+        sbx28_post(h.deps, 'tok-u1', { action: 'buy', ticker: 'VWCE', budget: 7000, idempotencyKey: 'sbx28-k1' }),
+        sbx28_post(h.deps, 'tok-u1', { action: 'buy', ticker: 'VWCE', budget: 7000, idempotencyKey: 'sbx28-k2' }),
+      ]);
+      const ok = results.filter((r) => r.status === 200);
+      const rejected = results.filter((r) => r.status !== 200);
+      assert.equal(ok.length, 1);
+      assert.equal(rejected.length, 1);
+      assert.equal(sbx28_code(rejected[0]), 'insufficient_cash');
+      const state = await sbx28_post(h.deps, 'tok-u1', { action: 'state' });
+      assert.ok((state.body as { state: LedgerState }).state.cash >= 0);
+    });
+
+    it('sandbox: dos altas simultáneas con distinta creationKey dejan una sola cartera activa (409 active_portfolio_exists)', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: {},
+      });
+      const body = (key: string) => ({
+        action: 'create',
+        brokerId: 'myinvestor',
+        initialCapital: 10_000,
+        monthlyContribution: 0,
+        creationKey: key,
+      });
+      const results = await Promise.all([
+        sbx28_post(h.deps, 'tok-u1', body('sbx28-race-a')),
+        sbx28_post(h.deps, 'tok-u1', body('sbx28-race-b')),
+      ]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
+      assert.equal(sbx28_code(results.find((r) => r.status === 409)!), 'active_portfolio_exists');
+      const active = [...h.portfolios.values()].filter(
+        (r) => r.portfolio.userId === 'u1' && r.portfolio.mode === 'sandbox' && r.portfolio.status === 'active',
+      );
+      assert.equal(active.length, 1);
+    });
+
+    it('máquina del tiempo: dos campaign_advance simultáneos avanzan una sola vez y no duplican ingresos', async () => {
+      const { store, barrier, operations } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-adv-race');
+      barrier.arm(2);
+      const results = await Promise.all([
+        sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, months: 3 }),
+        sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, months: 1 }),
+      ]);
+      const ok = results.filter((r) => r.status === 200);
+      assert.equal(ok.length, 1);
+      const loser = results.find((r) => r.status !== 200)!;
+      assert.equal(loser.status, 409);
+      assert.equal(sbx28_code(loser), 'invalid_advance');
+
+      const st = await sbx21_callApi(store, 'GET', 'tok-a', { action: 'campaign_state', portfolioId: pid });
+      const snap = st.body as sbx21_CampaignStateSnapshot;
+      const winnerMonth = (ok[0].body as sbx21_CampaignStateSnapshot).simulatedMonth;
+      assert.equal(snap.simulatedMonth, winnerMonth);
+      const deposits = operations.filter(
+        (op) => op.portfolio_id === pid && op.idempotency_key.startsWith('campaign-deposit:'),
+      );
+      assert.equal(deposits.length, winnerMonth - 1);
+      assert.equal(new Set(deposits.map((d) => d.idempotency_key)).size, deposits.length);
+    });
+
+    it('máquina del tiempo: dos finish simultáneos cierran la partida una sola vez', async () => {
+      const { store, barrier } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-finish-race');
+      const total = sbx28_HISTORY_LEVELS[0].durationMonths;
+      await sbx28_advanceTo(store, 'tok-a', pid, total);
+      barrier.arm(2);
+      const results = await Promise.all([
+        sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, finish: true }),
+        sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, finish: true }),
+      ]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+      assert.equal(sbx28_code(results.find((r) => r.status === 409)!), 'portfolio_not_active');
+    });
+
+    it('máquina del tiempo: una orden que coincide con un avance de mes no se ejecuta con el precio del mes ya pasado', async () => {
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-buy-vs-advance');
+      const [buy, adv] = await Promise.all([
+        sbx21_callApi(store, 'POST', 'tok-a', {
+          action: 'campaign_buy',
+          portfolioId: pid,
+          ticker: 'CMP_GLOBAL_EQUITY',
+          shares: 5,
+          idempotencyKey: 'sbx28-bva',
+        }),
+        sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, months: 1 }),
+      ]);
+      assert.equal(adv.status, 200);
+      if (buy.status === 200) {
+        // Si la orden se registró antes del avance, queda fechada dentro del Mes 1.
+        const op = (buy.body as sbx21_CampaignOrderResponseBody).operation;
+        assert.ok(Date.parse(op.executedAt) < Date.parse('2000-02-01T00:00:00.000Z'));
+      } else {
+        assert.equal(buy.status, 409);
+        assert.equal(sbx28_code(buy), 'invalid_advance');
+      }
+    });
+
+    it('retos en vivo: dos live_start simultáneos del mismo reto con distinta creationKey crean uno solo', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+      });
+      const results = await Promise.all([
+        sbx28_post(h.deps, 'tok-u1', { action: 'live_start', challengeId: 'live_1m', creationKey: 'sbx28-ls-a' }),
+        sbx28_post(h.deps, 'tok-u1', { action: 'live_start', challengeId: 'live_1m', creationKey: 'sbx28-ls-b' }),
+      ]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
+      assert.equal(sbx28_code(results.find((r) => r.status === 409)!), 'active_challenge_exists');
+    });
+  });
+
+  describe('Cartera ajena', () => {
+    it('sandbox: otro usuario no puede leer, operar, comparar ni reiniciar una cartera que no es suya', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+      });
+      const created = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'create',
+        brokerId: 'myinvestor',
+        initialCapital: 10_000,
+        monthlyContribution: 0,
+        creationKey: 'sbx28-own',
+      });
+      const pid = (created.body as { portfolio: { id: string } }).portfolio.id;
+
+      for (const body of [
+        { action: 'state', portfolioId: pid },
+        { action: 'comparison', portfolioId: pid },
+        { action: 'buy', portfolioId: pid, ticker: 'VWCE', shares: 1, idempotencyKey: 'sbx28-steal-buy' },
+        { action: 'sell', portfolioId: pid, ticker: 'VWCE', sellAll: true, idempotencyKey: 'sbx28-steal-sell' },
+        { action: 'reset', portfolioId: pid },
+      ]) {
+        const res = await sbx28_post(h.deps, 'tok-u2', { ...body, userId: 'u1' });
+        assert.equal(res.status, 404, `${body.action} debería responder 404`);
+        assert.equal(sbx28_code(res), 'portfolio_not_found');
+      }
+      assert.equal(h.portfolios.get(pid)!.portfolio.status, 'active');
+      const own = await sbx28_post(h.deps, 'tok-u1', { action: 'state' });
+      assert.equal((own.body as { operations: LedgerOperation[] }).operations.length, 1);
+
+      // El identificador de un reto en vivo propio tampoco sirve para operar en el sandbox.
+      const live = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_start',
+        challengeId: 'live_1m',
+        creationKey: 'sbx28-mode',
+      });
+      const livePid = (live.body as sbx25_LiveStartBody).portfolio.id;
+      const crossMode = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'buy',
+        portfolioId: livePid,
+        ticker: 'VWCE',
+        shares: 1,
+        idempotencyKey: 'sbx28-cross',
+      });
+      assert.equal(crossMode.status, 404);
+    });
+
+    it('máquina del tiempo: otro usuario no puede ver, operar ni avanzar una partida ajena', async () => {
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a', 'tok-b': 'user-b' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-cmp-own');
+      for (const body of [
+        { action: 'campaign_state', portfolioId: pid },
+        { action: 'campaign_buy', portfolioId: pid, ticker: 'CMP_GLOBAL_EQUITY', shares: 1, idempotencyKey: 'x1' },
+        { action: 'campaign_advance', portfolioId: pid, months: 1 },
+      ]) {
+        const res = await sbx21_callApi(store, 'POST', 'tok-b', body);
+        assert.equal(res.status, 404, `${body.action} debería responder 404`);
+      }
+      const st = await sbx21_callApi(store, 'GET', 'tok-a', { action: 'campaign_state', portfolioId: pid });
+      assert.equal((st.body as sbx21_CampaignStateSnapshot).simulatedMonth, 1);
+    });
+
+    it('retos en vivo: otro usuario no puede ver, operar ni abandonar un reto ajeno', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+      });
+      const start = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_start',
+        challengeId: 'live_1m',
+        creationKey: 'sbx28-lv',
+      });
+      const pid = (start.body as sbx25_LiveStartBody).portfolio.id;
+      for (const body of [
+        { action: 'live_state', portfolioId: pid },
+        { action: 'live_buy', portfolioId: pid, ticker: 'VWCE', shares: 1, idempotencyKey: 'sbx28-lv-b' },
+        { action: 'live_abandon', portfolioId: pid },
+      ]) {
+        const res = await sbx28_post(h.deps, 'tok-u2', body);
+        assert.equal(res.status, 404, `${body.action} debería responder 404`);
+      }
+      assert.equal(h.portfolios.get(pid)!.portfolio.status, 'active');
+    });
+  });
+
+  describe('Meses futuros', () => {
+    it('los identificadores de nivel son opacos y no revelan el periodo histórico', async () => {
+      for (const id of sbx28_HISTORY_IDS) {
+        assert.match(id, /^nivel_\d$/);
+      }
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const levels = await sbx21_callApi(store, 'GET', 'tok-a', { action: 'campaign_levels' });
+      const text = JSON.stringify(levels.body);
+      assert.doesNotMatch(text, SBX28_REAL_MONTH_RE);
+      assert.doesNotMatch(text, /"(2008|2011|2013-2017|2020|2022)"/);
+      for (const level of sbx28_HISTORY_LEVELS) {
+        assert.equal(text.includes(level.reveal.historicalTitle), false);
+      }
+    });
+
+    it('campaign_state solo devuelve precios hasta simulatedMonth, sin fechas ni tickers reales', async () => {
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-future');
+      const snap = await sbx28_advanceTo(store, 'tok-a', pid, 7);
+      assert.equal(snap.priceHistory.length, 7);
+      assert.ok(snap.priceHistory.every((p) => p.month <= 7));
+      assert.ok(snap.valuationHistory.length <= 7);
+      // `portfolio.createdAt` es la fecha real de alta de la partida, no del periodo histórico.
+      const text = JSON.stringify({ ...snap, portfolio: { ...snap.portfolio, createdAt: null } });
+      assert.doesNotMatch(text, SBX28_REAL_MONTH_RE);
+      for (const t of SBX28_REAL_TICKERS) {
+        assert.equal(text.includes(`"${t}"`), false, `no debe aparecer el ticker real ${t}`);
+      }
+      assert.equal(snap.result, null);
+    });
+
+    it('campaign_advance rechaza saltos distintos de 1 o 3 meses y finalizar antes de tiempo', async () => {
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-jump');
+      for (const months of [0, -1, 2, 12, 22, 2.5, '3']) {
+        const res = await sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, months });
+        assert.equal(res.status, 400, `months=${String(months)} debería rechazarse`);
+      }
+      for (const body of [{ finish: true }, { months: 3, finish: true }, { simulatedMonth: 22, months: 1, finish: true }]) {
+        const res = await sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, ...body });
+        assert.equal(res.status, 400);
+        assert.equal(sbx28_code(res), 'invalid_advance');
+      }
+      const st = await sbx21_callApi(store, 'GET', 'tok-a', { action: 'campaign_state', portfolioId: pid });
+      assert.equal((st.body as sbx21_CampaignStateSnapshot).simulatedMonth, 1);
+    });
+  });
+
+  describe('Partida o reto terminado', () => {
+    it('máquina del tiempo: tras finalizar no admite compras, ventas ni avances', async () => {
+      const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+      const pid = await sbx28_startCampaign(store, 'tok-a', 'sbx28-closed');
+      const total = sbx28_HISTORY_LEVELS[0].durationMonths;
+      await sbx28_advanceTo(store, 'tok-a', pid, total);
+      const fin = await sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId: pid, finish: true });
+      assert.equal(fin.status, 200);
+      for (const body of [
+        { action: 'campaign_buy', portfolioId: pid, ticker: 'CMP_GOLD', shares: 1, idempotencyKey: 'late-1' },
+        { action: 'campaign_sell', portfolioId: pid, ticker: 'CMP_GOLD', sellAll: true, idempotencyKey: 'late-2' },
+        { action: 'campaign_advance', portfolioId: pid, months: 1 },
+        { action: 'campaign_advance', portfolioId: pid, finish: true },
+      ]) {
+        const res = await sbx21_callApi(store, 'POST', 'tok-a', body);
+        assert.equal(res.status, 409, `${body.action} debería responder 409`);
+        assert.equal(sbx28_code(res), 'portfolio_not_active');
+      }
+    });
+
+    it('retos en vivo: tras endsAt no se puede abandonar para borrar un mal resultado y queda finalizado', async () => {
+      const t0 = '2026-03-02T10:00:00.000Z';
+      const h = sbx28_createLiveHarness({
+        initialNowIso: t0,
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: {
+          VWCE: Array.from({ length: 40 }, (_, d) => ({
+            date: new Date(Date.parse('2026-03-02T00:00:00.000Z') + d * 86_400_000).toISOString(),
+            price: d < 10 ? 100 : 60,
+          })),
+        },
+      });
+      const start = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_start',
+        challengeId: 'live_2w',
+        creationKey: 'sbx28-abandon',
+      });
+      const pid = (start.body as sbx25_LiveStartBody).portfolio.id;
+      await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_buy',
+        portfolioId: pid,
+        ticker: 'VWCE',
+        budget: 9000,
+        idempotencyKey: 'sbx28-ab-b',
+      });
+
+      h.setNow('2026-03-20T10:00:00.000Z');
+      const abandon = await sbx28_post(h.deps, 'tok-u1', { action: 'live_abandon', portfolioId: pid });
+      assert.equal(abandon.status, 409);
+      assert.equal(sbx28_code(abandon), 'challenge_finished');
+      assert.equal(h.portfolios.get(pid)!.portfolio.status, 'finished');
+
+      const late = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_sell',
+        portfolioId: pid,
+        ticker: 'VWCE',
+        sellAll: true,
+        idempotencyKey: 'sbx28-ab-s',
+      });
+      assert.equal(late.status, 409);
+      assert.equal(sbx28_code(late), 'challenge_finished');
+    });
+
+    it('retos en vivo: un reto abandonado (archivado) no admite órdenes', async () => {
+      const h = sbx28_createLiveHarness({
+        initialNowIso: '2026-03-02T10:00:00.000Z',
+        pricesByTicker: { VWCE: 100 },
+        dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+      });
+      const start = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_start',
+        challengeId: 'live_3m',
+        creationKey: 'sbx28-arch',
+      });
+      const pid = (start.body as sbx25_LiveStartBody).portfolio.id;
+      const ab = await sbx28_post(h.deps, 'tok-u1', { action: 'live_abandon', portfolioId: pid });
+      assert.equal(ab.status, 200);
+      const res = await sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_buy',
+        portfolioId: pid,
+        ticker: 'VWCE',
+        shares: 1,
+        idempotencyKey: 'sbx28-arch-b',
+      });
+      assert.equal(res.status, 409);
+    });
+  });
+});

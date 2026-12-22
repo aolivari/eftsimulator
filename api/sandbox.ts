@@ -33,6 +33,10 @@ export async function readRequestJsonBody(req: VercelRequest): Promise<BodyParse
       return { ok: true, body: {} };
     }
     if (Buffer.isBuffer(existing) || typeof existing === 'string') {
+      const byteLen = Buffer.isBuffer(existing) ? existing.byteLength : Buffer.byteLength(existing, 'utf8');
+      if (byteLen > MAX_BODY_BYTES) {
+        return jsonParseError('El cuerpo de la petición supera el tamaño máximo permitido (64 KB).', 413);
+      }
       const text = Buffer.isBuffer(existing) ? existing.toString('utf8') : existing;
       if (text.trim() === '') return { ok: true, body: {} };
       try {
@@ -99,6 +103,7 @@ function resolveDefaultDeps(): SandboxServiceDeps {
 export function createSandboxHandler(depsFactory: () => SandboxServiceDeps = resolveDefaultDeps) {
   return async function sandboxHandler(req: VercelRequest, res: VercelResponse): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
 

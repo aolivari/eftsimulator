@@ -10,7 +10,15 @@ import { SHARES_DECIMALS } from '../../types/sandbox.js';
 import type { EUR, LedgerRejectionCode, LedgerState, Shares } from '../../types/sandbox.js';
 import { calculateOrderFee, getBrokerRule } from './fees.js';
 import type { OrderFeeOptions } from './fees.js';
-import { orderAmount, quoteBuy, quoteSell, roundShares } from './ledger.js';
+import {
+  MAX_LEDGER_EUR,
+  MAX_LEDGER_PRICE,
+  MAX_LEDGER_SHARES,
+  orderAmount,
+  quoteBuy,
+  quoteSell,
+  roundShares,
+} from './ledger.js';
 import type { ApplyOptions, QuoteResult } from './ledger.js';
 
 const EUR_CENTS_SCALE = 100;
@@ -70,22 +78,45 @@ export function quoteBrokerBuy(
   }
 
   if (input.shares !== undefined) {
-    if (typeof input.price !== 'number' || !Number.isFinite(input.price) || input.price <= 0) {
+    if (
+      typeof input.price !== 'number' ||
+      !Number.isFinite(input.price) ||
+      input.price <= 0 ||
+      input.price > MAX_LEDGER_PRICE
+    ) {
       return quoteBuy(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares }, options);
     }
-    if (typeof input.shares !== 'number' || !Number.isFinite(input.shares) || input.shares <= 0) {
+    if (
+      typeof input.shares !== 'number' ||
+      !Number.isFinite(input.shares) ||
+      input.shares <= 0 ||
+      input.shares > MAX_LEDGER_SHARES
+    ) {
       return quoteBuy(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares }, options);
     }
     const gross = orderAmount(input.shares, input.price);
+    if (!Number.isFinite(gross) || gross > MAX_LEDGER_EUR) {
+      return rejectQuote('invalid_amount', 'El importe de la orden supera el límite máximo permitido.');
+    }
     const fee = gross > 0 ? calculateOrderFee(input.brokerId, 'buy', gross, input.feeOptions) : 0;
     return quoteBuy(state, { ticker: input.ticker, price: input.price, fee, shares: input.shares }, options);
   }
 
   if (input.budget !== undefined) {
-    if (typeof input.price !== 'number' || !Number.isFinite(input.price) || input.price <= 0) {
+    if (
+      typeof input.price !== 'number' ||
+      !Number.isFinite(input.price) ||
+      input.price <= 0 ||
+      input.price > MAX_LEDGER_PRICE
+    ) {
       return quoteBuy(state, { ticker: input.ticker, price: input.price, fee: 0, budget: input.budget }, options);
     }
-    if (typeof input.budget !== 'number' || !Number.isFinite(input.budget) || input.budget <= 0) {
+    if (
+      typeof input.budget !== 'number' ||
+      !Number.isFinite(input.budget) ||
+      input.budget <= 0 ||
+      input.budget > MAX_LEDGER_EUR
+    ) {
       return quoteBuy(state, { ticker: input.ticker, price: input.price, fee: 0, budget: input.budget }, options);
     }
 
@@ -101,7 +132,11 @@ export function quoteBrokerBuy(
 
     // Como `orderAmount` y `calculateOrderFee` son monótonas no decrecientes respecto a las unidades,
     // la búsqueda binaria encuentra las participaciones máximas exactas cuyo coste total no supera `budget`.
-    const maxUnits = Math.max(1, Math.floor((input.budget / input.price) * SHARES_SCALE) + 2);
+    const maxSafeUnits = Math.round(MAX_LEDGER_SHARES * SHARES_SCALE);
+    const maxUnits = Math.min(
+      maxSafeUnits,
+      Math.max(1, Math.floor((input.budget / input.price) * SHARES_SCALE) + 2),
+    );
     let low = 1;
     let high = maxUnits;
     let bestUnits = 0;
@@ -110,6 +145,10 @@ export function quoteBrokerBuy(
       const mid = Math.floor((low + high) / 2);
       const midShares = roundShares(mid / SHARES_SCALE);
       const amount = orderAmount(midShares, input.price);
+      if (!Number.isFinite(amount) || amount > MAX_LEDGER_EUR) {
+        high = mid - 1;
+        continue;
+      }
       const fee = amount > 0 ? calculateOrderFee(input.brokerId, 'buy', amount, input.feeOptions) : minFee;
       const totalCents = toCents(amount) + toCents(fee);
 
@@ -149,7 +188,12 @@ export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput)
     return rejectQuote('invalid_amount', err instanceof Error ? err.message : 'Bróker desconocido.');
   }
 
-  if (typeof input.price !== 'number' || !Number.isFinite(input.price) || input.price <= 0) {
+  if (
+    typeof input.price !== 'number' ||
+    !Number.isFinite(input.price) ||
+    input.price <= 0 ||
+    input.price > MAX_LEDGER_PRICE
+  ) {
     return quoteSell(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares });
   }
 
@@ -157,11 +201,19 @@ export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput)
   const position = state.positions.find((p) => p.ticker === normalizedTicker);
   const targetShares = input.shares ?? position?.shares;
 
-  if (typeof targetShares !== 'number' || !Number.isFinite(targetShares) || targetShares <= 0) {
+  if (
+    typeof targetShares !== 'number' ||
+    !Number.isFinite(targetShares) ||
+    targetShares <= 0 ||
+    targetShares > MAX_LEDGER_SHARES
+  ) {
     return quoteSell(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares });
   }
 
   const gross = orderAmount(targetShares, input.price);
+  if (!Number.isFinite(gross) || gross > MAX_LEDGER_EUR) {
+    return rejectQuote('invalid_amount', 'El importe de la orden supera el límite máximo permitido.');
+  }
   const fee = gross > 0 ? calculateOrderFee(input.brokerId, 'sell', gross) : 0;
   return quoteSell(state, { ticker: input.ticker, price: input.price, fee, shares: input.shares });
 }

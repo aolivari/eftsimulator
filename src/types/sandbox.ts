@@ -276,8 +276,13 @@ export const CAMPAIGN_HISTORY_MONTHLY_CONTRIBUTION: EUR = 300;
 /** Aportación mensual ficticia por defecto en los retos en vivo (0 €: capital único de 10.000 €). */
 export const CAMPAIGN_LIVE_MONTHLY_CONTRIBUTION: EUR = 0;
 
-/** Identificadores canónicos de los 5 niveles históricos, en su orden de desbloqueo. */
-export const CAMPAIGN_HISTORY_LEVEL_IDS = ['2008', '2011', '2013-2017', '2020', '2022'] as const;
+/**
+ * Identificadores canónicos de los 5 niveles históricos, en su orden de desbloqueo.
+ * Son opacos a propósito (SBX-28): viajan al navegador durante la partida y no deben revelar el
+ * periodo histórico. Antes eran `2008`, `2011`, `2013-2017`, `2020` y `2022`; `supabase/schema.sql`
+ * migra las filas antiguas de `sandbox_portfolios.level`.
+ */
+export const CAMPAIGN_HISTORY_LEVEL_IDS = ['nivel_1', 'nivel_2', 'nivel_3', 'nivel_4', 'nivel_5'] as const;
 
 export type CampaignHistoryLevelId = (typeof CAMPAIGN_HISTORY_LEVEL_IDS)[number];
 

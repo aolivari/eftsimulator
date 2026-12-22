@@ -253,6 +253,67 @@ alter table public.sandbox_portfolios
 create index if not exists sandbox_portfolios_user_idx
   on public.sandbox_portfolios (user_id, status, created_at desc);
 
+-- Identificadores opacos de los niveles de la máquina del tiempo (SBX-28): el id del nivel viaja al
+-- navegador durante la partida y antes era el año de la crisis ('2008', '2020'...), lo que revelaba el
+-- periodo oculto. Migración idempotente de las filas antiguas; las estrellas y el progreso se conservan.
+update public.sandbox_portfolios
+   set level = case level
+                 when '2008' then 'nivel_1'
+                 when '2011' then 'nivel_2'
+                 when '2013-2017' then 'nivel_3'
+                 when '2020' then 'nivel_4'
+                 when '2022' then 'nivel_5'
+               end
+ where mode = 'campaign_history'
+   and level in ('2008', '2011', '2013-2017', '2020', '2022');
+
+-- Saneamiento previo idempotente antes de crear los índices únicos parciales (SBX-28):
+-- si existiera más de una cartera activa por (user_id, mode) en sandbox/campaign_history o por
+-- (user_id, level) en campaign_live, conserva activa la más reciente y archiva las anteriores.
+with ranked_single_active as (
+  select id,
+         row_number() over (
+           partition by user_id, mode
+           order by created_at desc, id desc
+         ) as rn
+    from public.sandbox_portfolios
+   where status = 'active'
+     and mode in ('sandbox', 'campaign_history')
+)
+update public.sandbox_portfolios p
+   set status = 'archived'
+  from ranked_single_active r
+ where p.id = r.id
+   and r.rn > 1;
+
+with ranked_live_active as (
+  select id,
+         row_number() over (
+           partition by user_id, level
+           order by created_at desc, id desc
+         ) as rn
+    from public.sandbox_portfolios
+   where status = 'active'
+     and mode = 'campaign_live'
+     and level is not null
+)
+update public.sandbox_portfolios p
+   set status = 'archived'
+  from ranked_live_active r
+ where p.id = r.id
+   and r.rn > 1;
+
+-- Garantía a nivel de base de datos contra carreras de alta simultánea con distinta creation_key (SBX-28):
+-- 1) Máximo una cartera activa por usuario en 'sandbox' y máximo una partida activa en 'campaign_history'.
+create unique index if not exists sandbox_one_active_per_user_idx
+  on public.sandbox_portfolios (user_id, mode)
+  where status = 'active' and mode in ('sandbox', 'campaign_history');
+
+-- 2) Máximo un reto en vivo activo de cada tipo (level = challengeId) por usuario.
+create unique index if not exists sandbox_one_active_live_per_level_idx
+  on public.sandbox_portfolios (user_id, level)
+  where status = 'active' and mode = 'campaign_live';
+
 alter table public.sandbox_portfolios enable row level security;
 
 drop policy if exists "sandbox_portfolios_select_own" on public.sandbox_portfolios;
@@ -577,6 +638,18 @@ begin
       'reason', 'El capital y la aportación deben ser cero o positivos, con 2 decimales como máximo.');
   end if;
 
+  if p_mode in ('campaign_history', 'campaign_live')
+     and (p_level is null or btrim(p_level) = '') then
+    return jsonb_build_object('ok', false, 'code', 'invalid_portfolio',
+      'reason', 'Las partidas y retos de campaña requieren indicar el nivel.');
+  end if;
+
+  if p_mode = 'campaign_history'
+     and (p_simulated_month is null or p_simulated_month < 1) then
+    return jsonb_build_object('ok', false, 'code', 'invalid_portfolio',
+      'reason', 'La máquina del tiempo requiere un mes simulado inicial válido.');
+  end if;
+
   -- Si ya existe (doble clic o reintento), se devuelve la misma.
   select id into v_id from public.sandbox_portfolios
     where user_id = p_user_id and creation_key = p_creation_key;
@@ -603,10 +676,19 @@ begin
     end if;
   exception
     when unique_violation then
-      -- Otra petición con la misma clave ganó la carrera: se devuelve la suya.
+      -- 1) Si otra petición con la MISMA creation_key ganó la carrera, se devuelve la suya (idempotencia).
       select id into v_id from public.sandbox_portfolios
         where user_id = p_user_id and creation_key = p_creation_key;
-      return jsonb_build_object('ok', true, 'portfolioId', v_id, 'created', false);
+      if found then
+        return jsonb_build_object('ok', true, 'portfolioId', v_id, 'created', false);
+      end if;
+      -- 2) Si fue OTRA creation_key, saltó el índice único parcial de cartera/reto activo (409 limpio).
+      if p_mode = 'campaign_live' then
+        return jsonb_build_object('ok', false, 'code', 'active_challenge_exists',
+          'reason', 'Ya tienes un reto en vivo de este tipo activo.');
+      end if;
+      return jsonb_build_object('ok', false, 'code', 'active_portfolio_exists',
+        'reason', 'Ya tienes una cartera activa en este modo.');
     when check_violation or not_null_violation or foreign_key_violation then
       return jsonb_build_object('ok', false, 'code', 'invalid_portfolio',
         'reason', 'Los datos de la cartera no son válidos.');

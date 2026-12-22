@@ -174,7 +174,7 @@ function defineHistoryLevel(seed: RawHistoryLevelSeed): CampaignHistoryLevelDefi
  */
 export const CAMPAIGN_HISTORY_LEVELS: readonly CampaignHistoryLevelDefinition[] = [
   defineHistoryLevel({
-    id: '2008',
+    id: 'nivel_1',
     order: 1,
     publicTitle: 'Nivel 1',
     publicDescription:
@@ -189,7 +189,7 @@ export const CAMPAIGN_HISTORY_LEVELS: readonly CampaignHistoryLevelDefinition[] 
       'La crisis hipotecaria en Estados Unidos y la quiebra de Lehman Brothers en septiembre de 2008 paralizaron el crédito mundial. Entre mayo de 2008 y febrero de 2009 la bolsa mundial medida en euros cayó cerca de un 41 %, mientras los bonos con grado de inversión y el oro cerraron el periodo al alza antes del inicio de la recuperación bursátil en la primavera de 2009.',
   }),
   defineHistoryLevel({
-    id: '2011',
+    id: 'nivel_2',
     order: 2,
     publicTitle: 'Nivel 2',
     publicDescription:
@@ -204,7 +204,7 @@ export const CAMPAIGN_HISTORY_LEVELS: readonly CampaignHistoryLevelDefinition[] 
       'Las dudas sobre la solvencia de varios países europeos y la rebaja de calificación de la deuda estadounidense provocaron una caída del 18 % en la bolsa mundial en euros durante el verano de 2011. La tensión en las primas de riesgo se moderó en julio de 2012 tras el compromiso del Banco Central Europeo de respaldar al euro, dando paso a una recuperación gradual.',
   }),
   defineHistoryLevel({
-    id: '2013-2017',
+    id: 'nivel_3',
     order: 3,
     publicTitle: 'Nivel 3',
     publicDescription:
@@ -219,7 +219,7 @@ export const CAMPAIGN_HISTORY_LEVELS: readonly CampaignHistoryLevelDefinition[] 
       'Cinco años de crecimiento económico moderado, tipos de interés cercanos a cero y baja volatilidad. La bolsa mundial en euros acumuló una subida superior al 80 % con una única corrección destacada cercana al 14 % en el verano de 2015, mientras la liquidez apenas rindió y el oro retrocedió tras las subidas de la década anterior.',
   }),
   defineHistoryLevel({
-    id: '2020',
+    id: 'nivel_4',
     order: 4,
     publicTitle: 'Nivel 4',
     publicDescription:
@@ -234,7 +234,7 @@ export const CAMPAIGN_HISTORY_LEVELS: readonly CampaignHistoryLevelDefinition[] 
       'Los confinamientos por la pandemia de COVID-19 provocaron en febrero y marzo de 2020 una caída cercana al 20 % en cierres mensuales de la bolsa mundial en euros. Los estímulos fiscales y monetarios impulsaron una recuperación rápida desde abril de 2020, encabezada por el sector tecnológico y la renta variable estadounidense durante 2020 y 2021.',
   }),
   defineHistoryLevel({
-    id: '2022',
+    id: 'nivel_5',
     order: 5,
     publicTitle: 'Nivel 5',
     publicDescription:
@@ -250,7 +250,7 @@ export const CAMPAIGN_HISTORY_LEVELS: readonly CampaignHistoryLevelDefinition[] 
   }),
 ];
 
-/** Diccionario indexado por identificador de nivel histórico (`2008`, `2011`, `2013-2017`, `2020`, `2022`). */
+/** Diccionario indexado por identificador de nivel histórico (`nivel_1`..`nivel_5`; opacos para no revelar el periodo histórico, SBX-28). */
 export const CAMPAIGN_HISTORY_LEVELS_BY_ID: Readonly<
   Record<CampaignHistoryLevelId, CampaignHistoryLevelDefinition>
 > = Object.fromEntries(CAMPAIGN_HISTORY_LEVELS.map((level) => [level.id, level])) as Record<
