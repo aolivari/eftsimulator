@@ -33,6 +33,8 @@ import type {
   LedgerOperation,
   LedgerState,
   Position,
+  SandboxComparisonPoint,
+  SandboxComparisonSummary,
   SandboxPortfolio,
   SellOperation,
   Shares,
@@ -42,6 +44,11 @@ import type {
 import { handleCampaignRequest } from '../_campaign/timeMachine.js';
 import type { CampaignAction, CampaignSeriesDataset } from '../_campaign/timeMachine.js';
 import { accrueSandboxPortfolioOnOpen } from './accrual.js';
+import {
+  buildSandboxPortfolioComparison,
+  createYahooDailyHistoryProvider,
+} from './history.js';
+import type { SandboxDailyHistoryProvider } from './history.js';
 import type {
   SandboxCorporateEventsProvider,
   SandboxMarketQuote,
@@ -61,6 +68,8 @@ export type SandboxAction =
   | 'buy'
   | 'sell'
   | 'quote'
+  | 'comparison'
+  | 'history'
   | CampaignAction;
 
 export type SandboxErrorCode =
@@ -188,12 +197,19 @@ export interface SandboxQuoteResponseBody {
   quotes: Record<string, SandboxMarketQuote>;
 }
 
+export interface SandboxComparisonResponseBody {
+  ok: true;
+  points: SandboxComparisonPoint[];
+  summary: SandboxComparisonSummary;
+}
+
 export type SandboxApiResponseBody =
   | SandboxApiErrorBody
   | SandboxStateResponseBody
   | SandboxCreateResponseBody
   | SandboxOrderResponseBody
   | SandboxQuoteResponseBody
+  | SandboxComparisonResponseBody
   | CampaignLevelsResponseBody
   | CampaignStartResponseBody
   | CampaignStateResponseBody
@@ -218,6 +234,8 @@ export interface SandboxServiceDeps {
   quotes: SandboxQuoteProvider;
   /** Proveedor inyectable de eventos corporativos de Yahoo Finance (dividendos, splits y cierres en EUR). */
   events?: SandboxCorporateEventsProvider;
+  /** Proveedor inyectable de cierres diarios en EUR para la serie comparativa (SBX-16). */
+  history?: SandboxDailyHistoryProvider;
   now?: () => IsoDateTime;
   /** Hook de devengo al abrir o antes de operar (`accrueSandboxPortfolioOnOpen` por defecto, SBX-11). */
   accrueOnOpen?: AccrueOnOpenHook;
@@ -263,6 +281,8 @@ const VALID_ACTIONS = new Set<SandboxAction>([
   'buy',
   'sell',
   'quote',
+  'comparison',
+  'history',
   'campaign_levels',
   'campaign_start',
   'campaign_state',
@@ -638,6 +658,8 @@ export async function handleSandboxRequest(
     action === 'state' ||
     action === 'get' ||
     action === 'quote' ||
+    action === 'comparison' ||
+    action === 'history' ||
     action === 'campaign_levels' ||
     action === 'campaign_state';
   if (method === 'GET' && !isReadAction) {
@@ -834,6 +856,66 @@ export async function handleSandboxRequest(
       if (!('snapshot' in snap)) return snap;
 
       return { status: 200, body: { ok: true, ...snap.snapshot } };
+    }
+
+    // ─── Acción: comparison / history (serie diaria comparada frente al plan automático, SBX-16) ───
+    if (action === 'comparison' || action === 'history') {
+      const active = await deps.store.findActivePortfolio(userId, 'sandbox');
+      if (!active) {
+        return fail(404, 'portfolio_not_found', 'Todavía no tienes una cartera activa en el sandbox.');
+      }
+
+      const initialOps = await deps.store.listOperations(userId, active.portfolio.id);
+      const accrued = await accrueOnOpen({
+        userId,
+        portfolio: active.portfolio,
+        operations: initialOps,
+        now: nowIso,
+        store: deps.store,
+        quotes: deps.quotes,
+        events: deps.events,
+      });
+
+      const historyProvider: SandboxDailyHistoryProvider =
+        deps.history ??
+        (deps.events
+          ? {
+              async getDailyCloses(ticker, window) {
+                const res = await deps.events!.getCorporateEvents(ticker, window);
+                if (!res.ok) {
+                  return {
+                    ok: false,
+                    code: res.code === 'events_unavailable' ? 'history_unavailable' : res.code,
+                    reason: res.reason,
+                  };
+                }
+                return {
+                  ok: true,
+                  ticker: res.events.ticker,
+                  yahooSymbol: res.events.yahooSymbol,
+                  currency: 'EUR',
+                  closes: res.events.closes,
+                };
+              },
+            }
+          : createYahooDailyHistoryProvider());
+
+      const comparison = await buildSandboxPortfolioComparison({
+        portfolio: active.portfolio,
+        operations: accrued.operations,
+        nowIso,
+        historyProvider,
+        quotesProvider: deps.quotes,
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          points: comparison.points,
+          summary: comparison.summary,
+        },
+      };
     }
 
     // ─── Acciones de orden manual: buy y sell ────────────────────────────────────
