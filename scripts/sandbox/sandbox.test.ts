@@ -4688,3 +4688,554 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
   });
 });
 
+// ═════════════════════════════════════════════════════════════════════════════
+// SBX-16 · Gráfica: tu cartera frente al plan automático
+// ═════════════════════════════════════════════════════════════════════════════
+import * as sbx16_assert from 'node:assert/strict';
+import { describe as sbx16_describe, it as sbx16_it } from 'node:test';
+import type {
+  SandboxComparisonResponseBody as sbx16_SandboxComparisonResponseBody,
+  SandboxOrderResponseBody as sbx16_SandboxOrderResponseBody,
+  SandboxServiceDeps as sbx16_SandboxServiceDeps,
+  SandboxStateResponseBody as sbx16_SandboxStateResponseBody,
+} from '../../api/_sandbox/service.ts';
+import type { SandboxDailyHistoryProvider as sbx16_SandboxDailyHistoryProvider } from '../../api/_sandbox/history.ts';
+import type { SandboxQuoteProvider as sbx16_SandboxQuoteProvider } from '../../api/_sandbox/quotes.ts';
+import type {
+  AppendOperationsRpcInput as sbx16_AppendOperationsRpcInput,
+  CreatePortfolioRpcInput as sbx16_CreatePortfolioRpcInput,
+  PortfolioRecord as sbx16_PortfolioRecord,
+  SandboxStore as sbx16_SandboxStore,
+} from '../../api/_sandbox/store.ts';
+import type {
+  IsoDateTime as sbx16_IsoDateTime,
+  LedgerOperation as sbx16_LedgerOperation,
+  PortfolioMode as sbx16_PortfolioMode,
+} from '../../src/types/sandbox.ts';
+
+const { handleSandboxRequest: sbx16_handleSandboxRequest } = await import('../../api/_sandbox/service.ts');
+const { sortOperationsChronologically: sbx16_sortOps } = await import('../../src/engine/sandbox/accrual.ts');
+const { roundEur: sbx16_roundEur } = await import('../../src/engine/sandbox/ledger.ts');
+
+function sbx16_createMemoryStore(tokens: Record<string, string>): sbx16_SandboxStore {
+  const portfolios = new Map<string, sbx16_PortfolioRecord>();
+  const opsByPortfolio = new Map<string, sbx16_LedgerOperation[]>();
+  let seq = 1;
+
+  return {
+    async verifyAccessToken(token: string) {
+      const userId = tokens[token];
+      return userId ? { userId } : null;
+    },
+    async findActivePortfolio(userId: string, mode: sbx16_PortfolioMode) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === userId && rec.portfolio.mode === mode && rec.portfolio.status === 'active') {
+          return rec;
+        }
+      }
+      return null;
+    },
+    async listPortfolios(userId: string, mode: sbx16_PortfolioMode) {
+      return [...portfolios.values()].filter(
+        (rec) => rec.portfolio.userId === userId && rec.portfolio.mode === mode,
+      );
+    },
+    async findPortfolioById(userId: string, portfolioId: string) {
+      const rec = portfolios.get(portfolioId);
+      return rec && rec.portfolio.userId === userId ? rec : null;
+    },
+    async findPortfolioByCreationKey(userId: string, creationKey: string) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === userId && rec.creationKey === creationKey) return rec;
+      }
+      return null;
+    },
+    async listOperations(userId: string, portfolioId: string) {
+      const rec = portfolios.get(portfolioId);
+      if (!rec || rec.portfolio.userId !== userId) return [];
+      return sbx16_sortOps(opsByPortfolio.get(portfolioId) ?? []);
+    },
+    async createPortfolio(input: sbx16_CreatePortfolioRpcInput) {
+      for (const rec of portfolios.values()) {
+        if (rec.portfolio.userId === input.userId && rec.creationKey === input.creationKey) {
+          return { ok: true as const, portfolioId: rec.portfolio.id, created: false };
+        }
+      }
+      const portfolioId = `sbx16-pf-${seq++}`;
+      portfolios.set(portfolioId, {
+        creationKey: input.creationKey,
+        portfolio: {
+          id: portfolioId,
+          userId: input.userId,
+          mode: input.mode,
+          brokerId: input.brokerId,
+          initialCapital: input.initialCapital,
+          monthlyContribution: input.monthlyContribution,
+          level: input.level ?? null,
+          simulatedMonth: input.simulatedMonth ?? null,
+          status: 'active',
+          createdAt: input.startedAt,
+        },
+      });
+      opsByPortfolio.set(portfolioId, [
+        {
+          id: `sbx16-op-${seq++}`,
+          portfolioId,
+          executedAt: input.startedAt,
+          idempotencyKey: 'initial-deposit',
+          type: 'deposit',
+          amount: input.initialCapital,
+        },
+      ]);
+      return { ok: true as const, portfolioId, created: true };
+    },
+    async appendOperations(input: sbx16_AppendOperationsRpcInput) {
+      const rec = portfolios.get(input.portfolioId);
+      if (!rec || rec.portfolio.userId !== input.userId) {
+        return { ok: false as const, code: 'portfolio_not_found', reason: 'Cartera no encontrada.' };
+      }
+      const list = opsByPortfolio.get(input.portfolioId) ?? [];
+      const inserted: Array<{ id: string; idempotencyKey: string }> = [];
+      const duplicates: string[] = [];
+      for (const op of input.operations) {
+        if (list.some((existing) => existing.idempotencyKey === op.idempotencyKey)) {
+          duplicates.push(op.idempotencyKey);
+          continue;
+        }
+        const id = `sbx16-op-${seq++}`;
+        list.push({ ...op, id, portfolioId: input.portfolioId } as sbx16_LedgerOperation);
+        inserted.push({ id, idempotencyKey: op.idempotencyKey });
+      }
+      opsByPortfolio.set(input.portfolioId, list);
+      return { ok: true as const, cash: 0, inserted, duplicates };
+    },
+  };
+}
+
+function sbx16_createMockQuotes(pricesByTicker: Record<string, number>): sbx16_SandboxQuoteProvider {
+  return {
+    async getQuote(ticker: string, nowIso: sbx16_IsoDateTime = '2026-01-05T10:00:00.000Z') {
+      const clean = ticker.trim().toUpperCase();
+      const price = pricesByTicker[clean];
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+        return {
+          ok: false as const,
+          code: 'price_unavailable' as const,
+          status: 502 as const,
+          reason: `Sin cotización para ${clean}`,
+        };
+      }
+      return {
+        ok: true as const,
+        quote: {
+          ticker: clean,
+          yahooSymbol: `${clean}.DE`,
+          price,
+          currency: 'EUR' as const,
+          priceAsOf: nowIso,
+          marketState: 'CLOSED',
+          isMarketOpen: false,
+          exchange: 'Xetra',
+        },
+      };
+    },
+  };
+}
+
+function sbx16_createMockHistory(
+  seriesByTicker: Record<string, Array<{ date: string; price: number }>>,
+): sbx16_SandboxDailyHistoryProvider {
+  return {
+    async getDailyCloses(ticker: string) {
+      const clean = ticker.trim().toUpperCase();
+      const closes = seriesByTicker[clean];
+      if (!closes) {
+        return {
+          ok: false as const,
+          code: 'history_unavailable' as const,
+          reason: `Sin histórico diario para ${clean}`,
+        };
+      }
+      return {
+        ok: true as const,
+        ticker: clean,
+        yahooSymbol: `${clean}.DE`,
+        currency: 'EUR' as const,
+        closes,
+      };
+    },
+  };
+}
+
+sbx16_describe('SBX-16 · Gráfica: tu cartera frente al plan automático', () => {
+  sbx16_it('exige autenticación Bearer y devuelve 404 si el usuario no tiene cartera activa', async () => {
+    const store = sbx16_createMemoryStore({ 'tok-ana': 'user-ana' });
+    const deps: sbx16_SandboxServiceDeps = {
+      store,
+      quotes: sbx16_createMockQuotes({ VWCE: 120 }),
+      history: sbx16_createMockHistory({ VWCE: [] }),
+      now: () => '2026-12-22T10:00:00.000Z',
+    };
+
+    const unauth = await sbx16_handleSandboxRequest(
+      { method: 'GET', query: { action: 'comparison' } },
+      deps,
+    );
+    sbx16_assert.equal(unauth.status, 401);
+    sbx16_assert.equal(unauth.body.ok, false);
+
+    const noPortfolio = await sbx16_handleSandboxRequest(
+      { method: 'GET', authorizationHeader: 'Bearer tok-ana', query: { action: 'comparison' } },
+      deps,
+    );
+    sbx16_assert.equal(noPortfolio.status, 404);
+    sbx16_assert.equal(noPortfolio.body.ok, false);
+
+    const badMethod = await sbx16_handleSandboxRequest(
+      { method: 'DELETE', authorizationHeader: 'Bearer tok-ana', query: { action: 'comparison' } },
+      deps,
+    );
+    sbx16_assert.equal(badMethod.status, 405);
+  });
+
+  sbx16_it('equivale exactamente a 0,00 € cuando el usuario replica pasivamente VWCE en las mismas fechas de ingreso', async () => {
+    const store = sbx16_createMemoryStore({ 'tok-pau': 'user-pau' });
+    let clock = '2026-01-05T10:00:00.000Z';
+    const livePrices: Record<string, number> = { VWCE: 120 };
+    const vwceHistory = [
+      { date: '2026-01-02T16:30:00.000Z', price: 119.5 },
+      { date: '2026-01-05T16:30:00.000Z', price: 120 },
+      { date: '2026-01-12T16:30:00.000Z', price: 122.4 },
+      { date: '2026-01-19T16:30:00.000Z', price: 118.8 },
+      { date: '2026-02-02T16:30:00.000Z', price: 123.5 },
+      { date: '2026-02-05T16:30:00.000Z', price: 125 },
+      { date: '2026-02-10T16:30:00.000Z', price: 127.6 },
+    ];
+
+    const makeDeps = (): sbx16_SandboxServiceDeps => ({
+      store,
+      quotes: sbx16_createMockQuotes(livePrices),
+      history: sbx16_createMockHistory({ VWCE: vwceHistory }),
+      now: () => clock,
+    });
+
+    // 1. Alta de cartera en MyInvestor con 1.000 € iniciales + 300 €/mes el 5 de enero
+    const created = await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-pau',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'myinvestor',
+          initialCapital: 1000,
+          monthlyContribution: 300,
+          creationKey: 'sbx16-eq-1',
+        },
+      },
+      makeDeps(),
+    );
+    sbx16_assert.equal(created.status, 201);
+
+    // 2. Compra pasiva inicial en VWCE usando todo el efectivo (1.000 €) a 120,00 €
+    clock = '2026-01-05T10:05:00.000Z';
+    const buy1 = await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-pau',
+        query: {},
+        body: {
+          action: 'buy',
+          ticker: 'VWCE',
+          budget: 1000,
+          idempotencyKey: 'sbx16-buy-1',
+        },
+      },
+      makeDeps(),
+    );
+    sbx16_assert.equal(buy1.status, 200);
+    const cashAfterBuy1 = (buy1.body as sbx16_SandboxOrderResponseBody).state.cash;
+
+    // 3. Llega el 5 de febrero: el devengo abona 300 € y el usuario invierte todo el efectivo disponible en VWCE a 125,00 €
+    clock = '2026-02-05T10:00:00.000Z';
+    livePrices.VWCE = 125;
+    const febState = await sbx16_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-pau',
+        query: { action: 'state' },
+      },
+      makeDeps(),
+    );
+    sbx16_assert.equal(febState.status, 200);
+    const cashFeb = (febState.body as sbx16_SandboxStateResponseBody & { state: { cash: number } }).state.cash;
+    sbx16_assert.equal(cashFeb, sbx16_roundEur(300 + cashAfterBuy1));
+
+    clock = '2026-02-05T10:05:00.000Z';
+    const buy2 = await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-pau',
+        query: {},
+        body: {
+          action: 'buy',
+          ticker: 'VWCE',
+          budget: cashFeb,
+          idempotencyKey: 'sbx16-buy-2',
+        },
+      },
+      makeDeps(),
+    );
+    sbx16_assert.equal(buy2.status, 200);
+
+    // 4. Consulta de la serie comparada el 10 de febrero
+    clock = '2026-02-10T18:00:00.000Z';
+    livePrices.VWCE = 127.6;
+    const cmpRes = await sbx16_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-pau',
+        query: { action: 'comparison' },
+      },
+      makeDeps(),
+    );
+    sbx16_assert.equal(cmpRes.status, 200);
+    const cmpBody = cmpRes.body as sbx16_SandboxComparisonResponseBody;
+    sbx16_assert.equal(cmpBody.ok, true);
+    sbx16_assert.equal(cmpBody.points.length, 37); // 5 ene .. 10 feb inclusive
+    sbx16_assert.equal(cmpBody.points[0].date, '2026-01-05');
+    sbx16_assert.equal(cmpBody.points[cmpBody.points.length - 1].date, '2026-02-10');
+
+    for (const pt of cmpBody.points) {
+      sbx16_assert.equal(pt.portfolioValue, pt.benchmarkValue);
+    }
+    sbx16_assert.equal(cmpBody.summary.totalDeposited, 1300);
+    sbx16_assert.equal(cmpBody.summary.differenceEur, 0);
+    sbx16_assert.equal(cmpBody.summary.differencePct, 0);
+    sbx16_assert.equal(cmpBody.summary.hasMissingPrices, false);
+    sbx16_assert.ok(Math.abs(cmpBody.summary.portfolioTwr - cmpBody.summary.benchmarkTwr) < 1e-9);
+    sbx16_assert.ok(
+      Math.abs(cmpBody.summary.portfolioMaxDrawdown - cmpBody.summary.benchmarkMaxDrawdown) < 1e-9,
+    );
+  });
+
+  sbx16_it('reconstruye la serie diaria multi-ETF con TWR, caída máxima y alias action=history', async () => {
+    const store = sbx16_createMemoryStore({ 'tok-lucia': 'user-lucia' });
+    let clock = '2026-01-05T09:00:00.000Z';
+    const livePrices: Record<string, number> = { SXR8: 500, SGLD: 200, VWCE: 120 };
+    const historyData = {
+      VWCE: [
+        { date: '2026-01-05T16:30:00.000Z', price: 120 },
+        { date: '2026-01-15T16:30:00.000Z', price: 118 },
+        { date: '2026-02-05T16:30:00.000Z', price: 122 },
+        { date: '2026-02-10T16:30:00.000Z', price: 124 },
+      ],
+      SXR8: [
+        { date: '2026-01-05T16:30:00.000Z', price: 500 },
+        { date: '2026-01-15T16:30:00.000Z', price: 450 }, // -10 % caída intermedia
+        { date: '2026-01-20T16:30:00.000Z', price: 480 },
+        { date: '2026-02-05T16:30:00.000Z', price: 515 },
+        { date: '2026-02-10T16:30:00.000Z', price: 530 },
+      ],
+      SGLD: [
+        { date: '2026-02-06T16:30:00.000Z', price: 200 },
+        { date: '2026-02-10T16:30:00.000Z', price: 210 },
+      ],
+    };
+
+    const makeDeps = (): sbx16_SandboxServiceDeps => ({
+      store,
+      quotes: sbx16_createMockQuotes(livePrices),
+      history: sbx16_createMockHistory(historyData),
+      now: () => clock,
+    });
+
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-lucia',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'traderepublic',
+          initialCapital: 2000,
+          monthlyContribution: 500,
+          creationKey: 'sbx16-multi-1',
+        },
+      },
+      makeDeps(),
+    );
+
+    clock = '2026-01-05T09:10:00.000Z';
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-lucia',
+        query: {},
+        body: { action: 'buy', ticker: 'SXR8', budget: 1900, idempotencyKey: 'sbx16-m-b1' },
+      },
+      makeDeps(),
+    );
+
+    // Venta parcial de 1 participación de SXR8 el 20 de enero
+    clock = '2026-01-20T12:00:00.000Z';
+    livePrices.SXR8 = 480;
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-lucia',
+        query: {},
+        body: { action: 'sell', ticker: 'SXR8', shares: 1, idempotencyKey: 'sbx16-m-s1' },
+      },
+      makeDeps(),
+    );
+
+    // Compra de SGLD el 6 de febrero tras devengarse los 500 € del 5 de febrero
+    clock = '2026-02-06T11:00:00.000Z';
+    livePrices.SGLD = 200;
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-lucia',
+        query: {},
+        body: { action: 'buy', ticker: 'SGLD', budget: 600, idempotencyKey: 'sbx16-m-b2' },
+      },
+      makeDeps(),
+    );
+
+    clock = '2026-02-10T18:00:00.000Z';
+    const res = await sbx16_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-lucia',
+        query: { action: 'history' },
+      },
+      makeDeps(),
+    );
+    sbx16_assert.equal(res.status, 200);
+    const body = res.body as sbx16_SandboxComparisonResponseBody;
+
+    sbx16_assert.equal(body.points.length, 37);
+    const feb4 = body.points.find((p) => p.date === '2026-02-04');
+    const feb5 = body.points.find((p) => p.date === '2026-02-05');
+    sbx16_assert.equal(feb4?.totalDeposited, 2000);
+    sbx16_assert.equal(feb5?.totalDeposited, 2500);
+    sbx16_assert.equal(body.summary.totalDeposited, 2500);
+    sbx16_assert.equal(
+      body.summary.differenceEur,
+      sbx16_roundEur(body.summary.portfolioValue - body.summary.benchmarkValue),
+    );
+    sbx16_assert.ok(body.summary.portfolioMaxDrawdown > 0.08);
+    sbx16_assert.equal(body.summary.hasMissingPrices, false);
+  });
+
+  sbx16_it('maneja con elegancia una cartera recién creada hoy (1 punto) y señaliza precios faltantes sin fallar', async () => {
+    const store = sbx16_createMemoryStore({ 'tok-new': 'user-new', 'tok-miss': 'user-miss' });
+    const nowToday = '2026-12-22T11:00:00.000Z';
+
+    // Caso A: cartera creada hoy, sin compras todavía e histórico diario vacío (usa quote en vivo para VWCE)
+    const depsToday: sbx16_SandboxServiceDeps = {
+      store,
+      quotes: sbx16_createMockQuotes({ VWCE: 130 }),
+      history: sbx16_createMockHistory({ VWCE: [] }),
+      now: () => nowToday,
+    };
+
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-new',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'myinvestor',
+          initialCapital: 10000,
+          monthlyContribution: 300,
+          creationKey: 'sbx16-today-1',
+        },
+      },
+      depsToday,
+    );
+
+    const todayCmp = await sbx16_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-new',
+        query: { action: 'comparison' },
+      },
+      depsToday,
+    );
+    sbx16_assert.equal(todayCmp.status, 200);
+    const todayBody = todayCmp.body as sbx16_SandboxComparisonResponseBody;
+    sbx16_assert.equal(todayBody.points.length, 1);
+    sbx16_assert.equal(todayBody.points[0].date, '2026-12-22');
+    sbx16_assert.equal(todayBody.points[0].portfolioValue, 10000);
+    sbx16_assert.equal(todayBody.points[0].totalDeposited, 10000);
+    sbx16_assert.ok(todayBody.points[0].benchmarkValue < 10000); // comisión de compra en MyInvestor
+    sbx16_assert.equal(todayBody.summary.portfolioTwr, 0);
+    sbx16_assert.equal(todayBody.summary.portfolioMaxDrawdown, 0);
+    sbx16_assert.equal(todayBody.summary.hasMissingPrices, false);
+
+    // Caso B: posición abierta cuyo histórico diario y cotización final fallan -> valora a coste y marca hasMissingPrices
+    let missClock = '2026-12-20T10:00:00.000Z';
+    const depsBuy: sbx16_SandboxServiceDeps = {
+      store,
+      quotes: sbx16_createMockQuotes({ SXR8: 500, VWCE: 130 }),
+      history: sbx16_createMockHistory({ VWCE: [{ date: '2026-12-20T16:30:00.000Z', price: 130 }] }),
+      now: () => missClock,
+    };
+
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-miss',
+        query: {},
+        body: {
+          action: 'create',
+          brokerId: 'traderepublic',
+          initialCapital: 1000,
+          monthlyContribution: 0,
+          creationKey: 'sbx16-miss-1',
+        },
+      },
+      depsBuy,
+    );
+
+    await sbx16_handleSandboxRequest(
+      {
+        method: 'POST',
+        authorizationHeader: 'Bearer tok-miss',
+        query: {},
+        body: { action: 'buy', ticker: 'SXR8', budget: 900, idempotencyKey: 'sbx16-miss-buy' },
+      },
+      depsBuy,
+    );
+
+    missClock = '2026-12-22T10:00:00.000Z';
+    const missCmp = await sbx16_handleSandboxRequest(
+      {
+        method: 'GET',
+        authorizationHeader: 'Bearer tok-miss',
+        query: { action: 'comparison' },
+      },
+      {
+        store,
+        quotes: sbx16_createMockQuotes({ VWCE: 132 }), // SXR8 sin quote
+        history: sbx16_createMockHistory({
+          VWCE: [
+            { date: '2026-12-20T16:30:00.000Z', price: 130 },
+            { date: '2026-12-22T16:30:00.000Z', price: 132 },
+          ],
+          // SXR8 ausente en histórico
+        }),
+        now: () => missClock,
+      },
+    );
+    sbx16_assert.equal(missCmp.status, 200);
+    const missBody = missCmp.body as sbx16_SandboxComparisonResponseBody;
+    sbx16_assert.equal(missBody.points.length, 3);
+    sbx16_assert.equal(missBody.summary.hasMissingPrices, true);
+  });
+});
+
+

@@ -677,3 +677,38 @@ export interface SplitWarning {
   message: string;
 }
 
+// ─── Comparativa diaria frente al plan automático (SBX-16) ───────────────────
+
+/** Punto diario de la serie comparada: tu cartera frente al plan automático en VWCE. */
+export interface SandboxComparisonPoint {
+  /** Día natural UTC (`YYYY-MM-DD`). */
+  date: string;
+  /** Valor total de la cartera del usuario (efectivo + posiciones a mercado). */
+  portfolioValue: EUR;
+  /** Valor total del plan automático en VWCE con los mismos ingresos y el mismo bróker. */
+  benchmarkValue: EUR;
+  /** Capital aportado acumulado hasta esa fecha. */
+  totalDeposited: EUR;
+}
+
+/** Resumen de métricas de la comparativa diaria frente al plan automático. */
+export interface SandboxComparisonSummary {
+  portfolioValue: EUR;
+  benchmarkValue: EUR;
+  totalDeposited: EUR;
+  /** Diferencia en EUR frente al plan automático (`portfolioValue - benchmarkValue`). */
+  differenceEur: EUR;
+  /** Diferencia porcentual frente al plan automático (`5.25` = +5,25 %). */
+  differencePct: number;
+  /** Rentabilidad ponderada por tiempo de la cartera (fracción: `0.07` = 7 %). */
+  portfolioTwr: number;
+  /** Caída máxima sobre el TWR de la cartera (fracción positiva: `0.12` = −12 %). */
+  portfolioMaxDrawdown: number;
+  /** Rentabilidad ponderada por tiempo del plan automático (fracción). */
+  benchmarkTwr: number;
+  /** Caída máxima sobre el TWR del plan automático (fracción positiva). */
+  benchmarkMaxDrawdown: number;
+  /** `true` si en algún día faltó el cierre de mercado de alguna posición o de VWCE. */
+  hasMissingPrices: boolean;
+}
+

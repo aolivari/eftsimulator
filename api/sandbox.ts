@@ -1,4 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { createYahooDailyHistoryProvider } from './_sandbox/history.js';
 import {
   createYahooCorporateEventsProvider,
   createYahooQuoteProvider,
@@ -90,6 +91,7 @@ function resolveDefaultDeps(): SandboxServiceDeps {
     store,
     quotes: createYahooQuoteProvider(),
     events: createYahooCorporateEventsProvider(),
+    history: createYahooDailyHistoryProvider(),
   };
 }
 
@@ -143,6 +145,7 @@ export function createSandboxHandler(depsFactory: () => SandboxServiceDeps = res
  * - `buy` (POST): ejecuta compra al precio actual de Yahoo Finance en EUR con comisión del bróker.
  * - `sell` (POST): ejecuta venta parcial o total al precio actual de Yahoo Finance en EUR con comisión del bróker.
  * - `quote` (GET o POST): consulta cotizaciones verificadas en EUR para tickers del catálogo cerrado.
+ * - `comparison` / `history` (GET o POST): reconstruye la serie diaria de la cartera frente al plan automático en VWCE.
  * - `campaign_levels` (GET o POST): lista los 5 niveles de la campaña con progreso y partida activa.
  * - `campaign_start` (POST): inicia una nueva partida de la máquina del tiempo (10.000 € + 300 €/mes).
  * - `campaign_state` (GET o POST): devuelve la instantánea de la partida (oculta futuro y fechas si sigue activa).

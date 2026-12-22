@@ -4,6 +4,7 @@ import type {
   CreateSandboxPortfolioInput,
   SandboxApiErrorBody,
   SandboxClientErrorCode,
+  SandboxComparisonResponse,
   SandboxCreateResponse,
   SandboxErrorCode,
   SandboxOrderResponse,
@@ -216,10 +217,18 @@ export async function getSandboxQuotes(tickers: string[]): Promise<SandboxQuoteR
   });
 }
 
+/** Obtiene la serie diaria comparativa de tu cartera frente al plan automático en VWCE (SBX-16). */
+export async function getSandboxComparison(): Promise<SandboxComparisonResponse> {
+  return requestSandbox<SandboxComparisonResponse>(`${SANDBOX_ENDPOINT}?action=comparison`, {
+    method: 'GET',
+  });
+}
+
 export const sandboxService = {
   getSandboxState,
   createSandboxPortfolio,
   buySandboxEtf,
   sellSandboxEtf,
   getSandboxQuotes,
+  getSandboxComparison,
 };

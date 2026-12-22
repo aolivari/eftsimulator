@@ -5,6 +5,8 @@ import type {
   IsoDateTime,
   LedgerOperation,
   LedgerState,
+  SandboxComparisonPoint,
+  SandboxComparisonSummary,
   SandboxPortfolio,
   SellOperation,
   Shares,
@@ -12,7 +14,15 @@ import type {
 } from '../../types';
 
 /** Acciones soportadas por el endpoint único `/api/sandbox`. */
-export type SandboxAction = 'create' | 'state' | 'get' | 'buy' | 'sell' | 'quote';
+export type SandboxAction =
+  | 'create'
+  | 'state'
+  | 'get'
+  | 'buy'
+  | 'sell'
+  | 'quote'
+  | 'comparison'
+  | 'history';
 
 /** Códigos de error devueltos por `/api/sandbox` (contrato SBX-10). */
 export type SandboxErrorCode =
@@ -122,6 +132,22 @@ export interface SandboxOrderResponse extends ActivePortfolioSnapshot {
 export interface SandboxQuoteResponse {
   ok: true;
   quotes: Record<string, SandboxMarketQuote>;
+}
+
+export type { SandboxComparisonPoint, SandboxComparisonSummary };
+
+/** Serie diaria y métricas comparativas frente al plan automático en VWCE (SBX-16). */
+export interface SandboxComparisonResponse {
+  ok: true;
+  points: SandboxComparisonPoint[];
+  summary: SandboxComparisonSummary;
+}
+
+export interface SandboxBenchmarkChartProps {
+  /** Clave de recarga cuando cambian las operaciones o la valoración de la cartera. */
+  refreshKey?: string;
+  /** Datos precargados opcionales para vistas o pruebas sin petición HTTP. */
+  initialData?: SandboxComparisonResponse | null;
 }
 
 export interface CreateSandboxPortfolioInput {

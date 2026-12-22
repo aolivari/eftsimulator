@@ -1,5 +1,6 @@
 export { SandboxView } from './components/SandboxView';
 export { SandboxPortfolioPanel } from './components/SandboxPortfolioPanel';
+export { SandboxBenchmarkChart } from './components/SandboxBenchmarkChart';
 export { SandboxGuestInvite } from './components/SandboxGuestInvite';
 export { SandboxCreateForm } from './components/SandboxCreateForm';
 export { SandboxHistoryPanel } from './components/SandboxHistoryPanel';
@@ -13,6 +14,7 @@ export {
   buySandboxEtf,
   sellSandboxEtf,
   getSandboxQuotes,
+  getSandboxComparison,
   translateSandboxError,
 } from './services/sandboxService';
 export type {
@@ -29,6 +31,10 @@ export type {
   SandboxCreateResponse,
   SandboxOrderResponse,
   SandboxQuoteResponse,
+  SandboxComparisonPoint,
+  SandboxComparisonSummary,
+  SandboxComparisonResponse,
+  SandboxBenchmarkChartProps,
   CreateSandboxPortfolioInput,
   BuySandboxEtfInput,
   SellSandboxEtfInput,
