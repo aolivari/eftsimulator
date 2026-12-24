@@ -15,7 +15,8 @@
     "datos:composicion": "node scripts/holdings/actualizar.ts",
     "test:holdings": "node --test scripts/holdings/holdings.test.ts",
     "test:pipeline": "node --test scripts/pipeline/pipeline.test.ts",
-    "test:sandbox": "node --test scripts/sandbox/sandbox.test.ts"
+    "test:sandbox": "node --test scripts/sandbox/sandbox.test.ts",
+    "test:ui": "node --test scripts/ui/ui.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

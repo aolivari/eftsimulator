@@ -11,8 +11,10 @@
 //    bruto y `netAmount` neto): es el dato que SBX-05 usa para los impuestos.
 //  - Idempotencia: el evento se identifica por ticker + `exDate`. Aplicarlo dos veces no duplica el cobro
 //    (se omite si el libro ya lo tiene) y la clave de idempotencia es determinista.
-import type { DividendOperation, EUR, IsoDateTime, LedgerOperation, Shares } from '../../types/sandbox';
-import { roundEur, roundShares } from './ledger.js';
+import type { DividendOperation, EUR, IsoDateTime, LedgerOperation } from '../../types/sandbox';
+import { roundEur, sharesHeldBefore } from './ledger.js';
+
+export { sharesHeldBefore };
 
 /** Retención en origen sobre dividendos, como fracción (0.19 = 19 %). */
 export const DIVIDEND_WITHHOLDING = 0.19;
@@ -60,26 +62,6 @@ function toMs(value: string): number {
 /** Clave de idempotencia determinista de un evento: ticker + fecha ex normalizada a ISO UTC. */
 export function dividendIdempotencyKey(ticker: string, exDate: IsoDateTime): string {
   return `dividend:${ticker}|${new Date(toMs(exDate)).toISOString()}`;
-}
-
-/**
- * Participaciones de `ticker` que se tenían antes de `exDate` (operaciones con `executedAt` < `exDate`).
- * Las ventas anteriores restan; el resultado nunca es negativo.
- */
-export function sharesHeldBefore(
-  operations: readonly LedgerOperation[],
-  ticker: string,
-  exDate: IsoDateTime,
-): Shares {
-  const limit = toMs(exDate);
-  let held = 0;
-  for (const op of operations) {
-    if (op.type !== 'buy' && op.type !== 'sell') continue;
-    if (op.ticker !== ticker) continue;
-    if (!(toMs(op.executedAt) < limit)) continue;
-    held = roundShares(held + (op.type === 'buy' ? op.shares : -op.shares));
-  }
-  return Math.max(0, held);
 }
 
 function skip(event: DividendEvent, reason: DividendSkipReason, message: string): DividendOutcome {

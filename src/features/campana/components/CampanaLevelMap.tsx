@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -11,7 +10,7 @@ import {
   Star,
 } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
-import { Badge, Button, Card, GlossaryPanel, HelpTooltip, Modal, ViewTemplate } from '../../../shared/ui';
+import { Badge, Button, Card, GlossaryPanel, HelpTooltip, ViewTemplate } from '../../../shared/ui';
 import { formatCurrency, formatPercent } from '../../../shared/utils';
 import type {
   CampaignHistoryLevelId,
@@ -86,9 +85,6 @@ export function CampanaLevelMap({
   availableResultLevelIds,
   onViewResult,
 }: CampanaLevelMapProps) {
-  const [confirmTargetLevelId, setConfirmTargetLevelId] =
-    useState<CampaignHistoryLevelId | null>(null);
-
   const orderedLevels = [...levelsData.levels].sort((a, b) => a.order - b.order);
   const progressById = new Map<string, CampaignLevelProgress>(
     levelsData.progress.map((item) => [item.levelId, item]),
@@ -105,23 +101,8 @@ export function CampanaLevelMap({
 
   const handleRequestStart = (levelId: CampaignHistoryLevelId) => {
     if (isBusy) return;
-    if (activeGame) {
-      setConfirmTargetLevelId(levelId);
-      return;
-    }
     onStartLevel(levelId);
   };
-
-  const handleConfirmArchiveAndStart = () => {
-    if (!confirmTargetLevelId) return;
-    const nextLevel = confirmTargetLevelId;
-    setConfirmTargetLevelId(null);
-    onStartLevel(nextLevel);
-  };
-
-  const confirmTargetLevel = confirmTargetLevelId
-    ? orderedLevels.find((l) => l.id === confirmTargetLevelId)
-    : null;
 
   return (
     <div className="space-y-4">
@@ -546,54 +527,6 @@ export function CampanaLevelMap({
         items={CAMPANA_GLOSSARY_ITEMS}
         defaultExpanded={false}
       />
-
-      {/* Confirmación cuando ya existe una partida a medias que se archivará */}
-      <Modal.Root
-        isOpen={confirmTargetLevel !== null && activeGame !== null}
-        onClose={() => setConfirmTargetLevelId(null)}
-        maxWidthClass="max-w-md"
-      >
-        <Modal.Title>Archivar partida en curso</Modal.Title>
-        {confirmTargetLevel && activeGame && (
-          <div className="space-y-2 text-sm text-slate-700 leading-relaxed">
-            <p>
-              Tienes una partida abierta en{' '}
-              <strong className="font-semibold text-slate-900">{activeGame.publicTitle}</strong> (
-              <span className="num">
-                Mes {activeGame.simulatedMonth} de {activeGame.totalMonths}
-              </span>
-              ).
-            </p>
-            <p>
-              Si empiezas una partida nueva en{' '}
-              <strong className="font-semibold text-slate-900">
-                {confirmTargetLevel.publicTitle}
-              </strong>{' '}
-              con <span className="font-medium text-slate-900">{selectedBroker.name}</span>, la
-              partida en curso se archivará y no podrás continuarla más adelante. Tus mejores
-              estrellas anteriores se conservan.
-            </p>
-          </div>
-        )}
-        <Modal.Actions>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => setConfirmTargetLevelId(null)}
-          >
-            Cancelar
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={handleConfirmArchiveAndStart}
-          >
-            Archivar y empezar
-          </Button>
-        </Modal.Actions>
-      </Modal.Root>
     </div>
   );
 }

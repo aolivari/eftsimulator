@@ -14,6 +14,8 @@
 //  - Al consultar `live_state` con `now >= endsAt`, la evaluación se congela estrictamente en
 //    `endsAt`: devengo (dividendos y custodia) `<= endsAt` y cierres diarios en EUR `<= endsAt`,
 //    sin consultar ni usar precios posteriores aunque el usuario abra el reto semanas más tarde.
+//  - Si al cerrar falta algún precio o evento del proveedor, no se guarda puntuación: el reto sigue
+//    `active` con `hasEnded: true`, sin admitir órdenes, y la evaluación se reintenta al abrirlo.
 import { BROKER_CONFIGS } from '../../src/data/brokers.js';
 import { getSandboxEtf, isSandboxTicker } from '../../src/data/sandboxCatalog.js';
 import {
@@ -45,7 +47,12 @@ import {
   roundShares,
 } from '../../src/engine/sandbox/ledger.js';
 import { computePortfolioMetrics } from '../../src/engine/sandbox/metrics.js';
-import { quoteBrokerBuy, quoteBrokerSell } from '../../src/engine/sandbox/orders.js';
+import {
+  isSameManualOrder,
+  quoteBrokerBuy,
+  quoteBrokerSell,
+} from '../../src/engine/sandbox/orders.js';
+import type { ManualOrderRequest } from '../../src/engine/sandbox/orders.js';
 import {
   CAMPAIGN_MAX_STARS_PER_LEVEL,
   bestStarsByLevel,
@@ -297,6 +304,8 @@ interface LiveAccrualResult {
   warnings: string[];
   splitsByTicker: Record<string, readonly CorporateSplitEvent[]>;
   portfolioBecameInactive: boolean;
+  /** El proveedor no devolvió los eventos de algún ETF: puede faltar un dividendo o una custodia. */
+  missingEvents: boolean;
 }
 
 async function accrueLiveChallengeUpTo(params: {
@@ -306,8 +315,10 @@ async function accrueLiveChallengeUpTo(params: {
   cutoffIso: IsoDateTime;
   store: SandboxStore;
   events?: SandboxCorporateEventsProvider;
+  /** Al cerrar el reto, no registra nada si faltan eventos: el devengo quedaría fijado a medias. */
+  requireAllEvents?: boolean;
 }): Promise<LiveAccrualResult> {
-  const { userId, portfolio, operations, cutoffIso, store, events } = params;
+  const { userId, portfolio, operations, cutoffIso, store, events, requireAllEvents } = params;
   const cutoffMs = parseIsoMs(cutoffIso, 'cutoffIso');
 
   const corporateEventsByTicker: Record<string, TickerCorporateEvents> = {};
@@ -355,6 +366,19 @@ async function accrueLiveChallengeUpTo(params: {
     );
   }
 
+  const missingEvents = providerWarnings.length > 0;
+  if (missingEvents && requireAllEvents) {
+    return {
+      operations,
+      deferredCustody: 0,
+      splitWarnings: [],
+      warnings: providerWarnings,
+      splitsByTicker,
+      portfolioBecameInactive: false,
+      missingEvents,
+    };
+  }
+
   const plan = planPortfolioAccrual({
     portfolio,
     existingOperations: operations,
@@ -372,6 +396,7 @@ async function accrueLiveChallengeUpTo(params: {
       warnings: plan.warnings,
       splitsByTicker,
       portfolioBecameInactive: false,
+      missingEvents,
     };
   }
 
@@ -390,6 +415,7 @@ async function accrueLiveChallengeUpTo(params: {
         warnings: [...plan.warnings, appendRes.reason],
         splitsByTicker,
         portfolioBecameInactive: true,
+        missingEvents,
       };
     }
     throw new Error(`No se pudo guardar el devengo del reto en vivo: ${appendRes.reason}`);
@@ -403,6 +429,7 @@ async function accrueLiveChallengeUpTo(params: {
     warnings: plan.warnings,
     splitsByTicker,
     portfolioBecameInactive: false,
+    missingEvents,
   };
 }
 
@@ -825,6 +852,16 @@ interface EnsureClosedOutcome {
   deferredCustody: EUR;
 }
 
+/**
+ * El plazo terminó, pero faltan datos del proveedor para puntuar. El reto sigue `active` y sin
+ * estrellas: una puntuación guardada ya no se recalcula, así que no se guarda ninguna dudosa.
+ */
+interface EvaluationPendingOutcome {
+  evaluationPending: true;
+  operations: LedgerOperation[];
+  accrual: LiveAccrualResult;
+}
+
 async function closeExpiredLiveChallenge(params: {
   ctx: LiveChallengeRequestContext;
   record: PortfolioRecord;
@@ -832,7 +869,7 @@ async function closeExpiredLiveChallenge(params: {
   operations: LedgerOperation[];
   startedAt: IsoDateTime;
   endsAt: IsoDateTime;
-}): Promise<EnsureClosedOutcome | LiveChallengeHttpResult> {
+}): Promise<EnsureClosedOutcome | EvaluationPendingOutcome | LiveChallengeHttpResult> {
   const { ctx, record, challenge, startedAt, endsAt } = params;
   let operations = params.operations;
 
@@ -843,7 +880,11 @@ async function closeExpiredLiveChallenge(params: {
     cutoffIso: endsAt,
     store: ctx.store,
     events: ctx.events,
+    requireAllEvents: true,
   });
+  if (accrual.missingEvents) {
+    return { evaluationPending: true, operations, accrual };
+  }
 
   if (accrual.portfolioBecameInactive) {
     const reloaded = await ctx.store.findPortfolioById(ctx.userId, record.portfolio.id);
@@ -884,6 +925,11 @@ async function closeExpiredLiveChallenge(params: {
     endsAt,
     historyProvider,
   });
+  // Todo lo que hay en el libro se compró dentro del plazo con cotización del servidor, así que una
+  // serie sin cierres es siempre un fallo del proveedor, no un ETF sin historia.
+  if (evaluation.result.hasMissingPrices) {
+    return { evaluationPending: true, operations, accrual };
+  }
 
   const finishedRecord = await ctx.store.updatePortfolio!({
     userId: ctx.userId,
@@ -1174,14 +1220,19 @@ export async function handleLiveChallengeRequest(
       );
     }
 
-    // 1. Idempotencia: repetir `creationKey` devuelve el mismo reto si coincide tipo y modo.
+    // 1. Idempotencia: repetir `creationKey` devuelve el mismo reto si coinciden tipo y bróker.
     const existingByKey = await store.findPortfolioByCreationKey(userId, creationKey);
     if (existingByKey) {
       if (
         existingByKey.portfolio.mode !== 'campaign_live' ||
-        existingByKey.portfolio.level !== challenge.id
+        existingByKey.portfolio.level !== challenge.id ||
+        existingByKey.portfolio.brokerId !== brokerId
       ) {
-        return fail(409, 'duplicate', 'Esa clave de creación ya pertenece a otra partida o reto.');
+        return fail(
+          409,
+          'duplicate',
+          'Esa clave de creación ya pertenece a otra partida o reto, o se usó con otro bróker.',
+        );
       }
       const existingOps = await store.listOperations(userId, existingByKey.portfolio.id);
       const startedAt = resolvePortfolioStartedAt(existingByKey.portfolio, existingOps);
@@ -1318,6 +1369,23 @@ export async function handleLiveChallengeRequest(
         startedAt,
         endsAt,
       });
+      if ('evaluationPending' in closed) {
+        const pendingSnap = await buildLiveChallengeActiveSnapshot({
+          portfolio: record.portfolio,
+          challenge,
+          operations: closed.operations,
+          startedAt,
+          endsAt,
+          nowIso,
+          accrual: closed.accrual,
+          quotesProvider: quotes,
+        });
+        if (!('snapshot' in pendingSnap)) return pendingSnap;
+        return {
+          status: 200,
+          body: { ok: true, justFinished: false, ...pendingSnap.snapshot },
+        };
+      }
       if (!('evaluation' in closed)) return closed;
 
       const snap = buildLiveChallengeFinishedSnapshot({
@@ -1415,7 +1483,7 @@ export async function handleLiveChallengeRequest(
       return fail(409, 'challenge_finished', 'El reto ya finalizó y no puede abandonarse.');
     }
     if (record.portfolio.status === 'active' && nowMs >= endsMs) {
-      await closeExpiredLiveChallenge({
+      const closed = await closeExpiredLiveChallenge({
         ctx,
         record,
         challenge,
@@ -1423,11 +1491,15 @@ export async function handleLiveChallengeRequest(
         startedAt,
         endsAt,
       });
-      return fail(
-        409,
-        'challenge_finished',
-        'El plazo del reto en vivo ya ha finalizado y no puede abandonarse.',
-      );
+      // Con la evaluación pendiente sí se puede abandonar: si el precio de un ETF no volviera nunca,
+      // el reto quedaría abierto para siempre y bloquearía los siguientes del mismo tipo.
+      if (!('evaluationPending' in closed)) {
+        return fail(
+          409,
+          'challenge_finished',
+          'El plazo del reto en vivo ya ha finalizado y no puede abandonarse.',
+        );
+      }
     }
     if (record.portfolio.status === 'archived') {
       return {
@@ -1484,7 +1556,7 @@ export async function handleLiveChallengeRequest(
   if (nowMs >= endsMs) {
     // El reto venció antes de recibir la orden: cerramos su evaluación congelada en `endsAt`
     // y rechazamos la operación tardía con `409 challenge_finished`.
-    await closeExpiredLiveChallenge({
+    const closed = await closeExpiredLiveChallenge({
       ctx,
       record,
       challenge,
@@ -1495,7 +1567,9 @@ export async function handleLiveChallengeRequest(
     return fail(
       409,
       'challenge_finished',
-      'El plazo del reto en vivo ha finalizado; se cerró con los precios de cierre hasta la fecha límite y ya no admite operaciones.',
+      'evaluationPending' in closed
+        ? 'El plazo del reto en vivo ha finalizado y ya no admite operaciones. La puntuación está pendiente de precios de mercado.'
+        : 'El plazo del reto en vivo ha finalizado; se cerró con los precios de cierre hasta la fecha límite y ya no admite operaciones.',
     );
   }
 
@@ -1518,11 +1592,13 @@ export async function handleLiveChallengeRequest(
 
   const existingOps = accrual.operations;
   const { ticker, idempotencyKey } = validated.value;
+  const { brokerId } = record.portfolio;
+  const orderRequest: ManualOrderRequest = { side, ...validated.value };
 
-  // Idempotencia: si ya existe la operación, la devolvemos sin volver a ejecutarla.
+  // Idempotencia: si esa clave ya registró esta misma orden, la devolvemos sin volver a ejecutarla.
   const priorOp = existingOps.find((op) => op.idempotencyKey === idempotencyKey);
   if (priorOp) {
-    if (priorOp.type !== side || priorOp.ticker !== ticker) {
+    if (!isSameManualOrder(priorOp, orderRequest, { brokerId, operations: existingOps })) {
       return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en otra operación diferente.');
     }
     const snap = await buildLiveChallengeActiveSnapshot({
@@ -1626,7 +1702,10 @@ export async function handleLiveChallengeRequest(
 
   const isRaceDuplicate =
     appendRes.duplicates.includes(idempotencyKey) && appendRes.inserted.length === 0;
-  if (isRaceDuplicate && (persistedOp.type !== side || persistedOp.ticker !== ticker)) {
+  if (
+    isRaceDuplicate &&
+    !isSameManualOrder(persistedOp, orderRequest, { brokerId, operations: updatedOps })
+  ) {
     return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en otra operación diferente.');
   }
 

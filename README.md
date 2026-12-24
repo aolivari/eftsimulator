@@ -69,11 +69,12 @@ npx tsc -b          # tipos de src/
 npm run lint        # arquitectura y calidad
 npm run build       # build de producción
 npm run test:sandbox   # libro, comisiones, impuestos, puntuación y reglas del servidor
+npm run test:ui        # formularios y cambio de cuenta
 npm run test:holdings  # composición de ETF
 npm run test:pipeline  # pipeline de noticias
 ```
 
-Las suites usan `node --test` y no cubren la interfaz: para ver un cambio visual, abre la web en el navegador.
+Las suites usan `node --test` y no pintan la interfaz: para ver un cambio visual, abre la web en el navegador.
 
 ## Base de datos
 

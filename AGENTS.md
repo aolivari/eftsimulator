@@ -25,13 +25,14 @@ Sandbox y campaña requieren cuenta y guardan su estado en **Supabase**; los pla
 | Comprobar tipos de `api/` | `npx tsc --noEmit --strict --skipLibCheck --module esnext --moduleResolution bundler --target es2022 --esModuleInterop --types node api/*.ts` |
 | Build de producción | `npm run build` (ejecuta `tsc -b` y `vite build`) |
 | Tests del libro, comisiones, impuestos y puntuación | `npm run test:sandbox` (`scripts/sandbox/sandbox.test.ts`) |
+| Tests de los formularios y del cambio de cuenta | `npm run test:ui` (`scripts/ui/ui.test.ts`) |
 | Tests de composición de ETF | `npm run test:holdings` (`scripts/holdings/holdings.test.ts`) |
 | Tests del pipeline de noticias | `npm run test:pipeline` (`scripts/pipeline/pipeline.test.ts`) |
 | Actualizar composición de ETF (usa red) | `npm run datos:composicion [-- ticker ...]` |
 | Verificar catálogo del sandbox (usa red) | `node scripts/sandbox/verificar-catalogo.mjs` |
 | Avisar por Telegram | `npm run ai:telegram -- "Mensaje"` |
 
-Las suites `test:*` usan `node --test` y cubren motores y reglas de servidor, no la interfaz. Para verificar la UI usa `npm run lint`, `npx tsc -b`, `npm run build` y abre la web en el navegador. Si cambias `api/`, ejecuta también la comprobación de tipos de `api/`.
+Las suites `test:*` usan `node --test`, sin navegador: cubren motores, reglas de servidor y la lógica de los formularios y del cambio de cuenta, pero no pintan la interfaz. Para verificar la UI usa `npm run lint`, `npx tsc -b`, `npm run build` y abre la web en el navegador. Si cambias `api/`, ejecuta también la comprobación de tipos de `api/`.
 
 ## Arquitectura (feature-first + `shared/ui`)
 
@@ -43,7 +44,7 @@ src/
     index.ts                 Punto de entrada de app.
   features/                  Módulos de negocio (1 feature por pestaña, más cuentas). Cada uno expone SOLO index.ts.
     sandbox/                 Pestaña Sandbox: SandboxView (invitación sin sesión o cartera activa), SandboxCreateForm, SandboxPortfolioPanel, SandboxMarketPanel, SandboxHistoryPanel, SandboxBenchmarkChart, SandboxResetModal y sandboxService.
-    campana/                 Pestaña Campaña: CampanaView, CampanaLevelMap, CampanaPlayPanel y CampanaResultPanel (máquina del tiempo), CampanaLivePanel (retos en vivo), campanaService.
+    campana/                 Pestaña Campaña: CampanaView, CampanaLevelMap, CampanaArchiveModal, CampanaPlayPanel y CampanaResultPanel (máquina del tiempo), CampanaLivePanel (retos en vivo), campanaService.
     simulacion/              Pestaña Resumen: SimulacionView, HeroLedger, HeroScenarioChart, InputControls, MetricsCards, PortfolioSnapshot y useMonthlyHistory. MonteCarloPanel se pinta en la pestaña Riesgo y crisis.
     cartera/                 Pestaña Cartera de ETFs: CarteraView, PortfolioAllocation, FamousPortfoliosSelector, PortfolioShieldCard (escudo defensivo, ver `docs/epicas/escudo-defensivo.md`) y portfolioService.
     proyeccion-anual/        Pestaña Año a año: ProyeccionAnualView.
@@ -62,7 +63,7 @@ src/
       hooks/                 useDebouncedValue, useInView
       index.ts               ÚNICO punto de entrada de la UI compartida
     lib/                     Clientes configurados (supabase.ts, marketData.ts) e index.ts
-    utils/                   Funciones puras genéricas (formatCurrency, formatPercent, formatDateShort)
+    utils/                   Funciones puras genéricas (formatCurrency, formatPercent, formatDateShort, parseNumberInput) y cambio de cuenta (accountScopeKey, createRequestGuard)
   engine/                    Lógica pura, sin React. Aquí van los cálculos.
     simulation.ts            runSimulation(): proyección trimestral con rentabilidad fija para CADA bróker.
     monteCarlo.ts            runMonteCarlo(): bootstrap de trimestres históricos + estrés.
@@ -72,10 +73,10 @@ src/
     digest.ts                Composición y hash de cartera para los reportes de noticias.
     sandbox/                 Motor del sandbox y de la campaña, puro y sin Supabase:
       ledger.ts              Libro de operaciones: deriva efectivo y posiciones; rechaza lo inválido (`deriveLedgerState`, `appendOperation`, `valuePositions`).
-      orders.ts              Cotizaciones de compra y venta a partir de precio y comisión (`quoteBrokerBuy`, `quoteBrokerSell`).
+      orders.ts              Cotizaciones de compra y venta a partir de precio y comisión (`quoteBrokerBuy`, `quoteBrokerSell`) y detección de reintentos (`isSameManualOrder`).
       fees.ts                Comisiones del bróker en compras, ventas y custodia trimestral.
       taxes.ts               Impuesto estimado sobre plusvalías con lotes FIFO.
-      dividends.ts           Cobro de dividendos (retención del 19 %) una sola vez por evento.
+      dividends.ts           Cobro de dividendos (retención del 19 %) una sola vez por evento, también si la posición ya se vendió.
       contributions.ts       Aportaciones mensuales vencidas.
       accrual.ts             Devengo al abrir: aportaciones, custodia y dividendos hasta hoy.
       benchmark.ts           Plan automático de referencia en VWCE con los mismos ingresos.
@@ -108,7 +109,7 @@ api/                         Funciones serverless de Vercel (Node). Una por arch
   news/ingest.ts             GET/POST con `CRON_SECRET`: ingesta de titulares con Tavily. No está en `vercel.json` (ver trampas).
   news/pipeline.ts           Cron diario (06:00 UTC): análisis con LLM y digests por composición. Auxiliares: _store.ts, _pipelineStore.ts, _tavily.ts.
 supabase/schema.sql          Tablas, RLS, triggers y funciones SQL. Idempotente: se puede volver a ejecutar. Secciones: 1-2 perfiles y planes, 3 noticias, 4 pipeline y digests, 5 sandbox.
-scripts/                     Herramientas de desarrollo que no van en el bundle: sandbox/ (generar-series, verificar-catálogo, tests), holdings/ (actualizar composición, tests), pipeline/ (tests), prueba-modelos/ (comparativa de LLM), ai-runner/ (daemon de IA, Telegram, Trello).
+scripts/                     Herramientas de desarrollo que no van en el bundle: sandbox/ (generar-series, verificar-catálogo, tests), holdings/ (actualizar composición, tests), pipeline/ (tests), ui/ (tests), prueba-modelos/ (comparativa de LLM), ai-runner/ (daemon de IA, Telegram, Trello).
 vite.config.ts               Plugin que emula las funciones de api/ en `npm run dev` (ver trampas).
 ```
 
@@ -232,7 +233,7 @@ Estilo "libro contable acromático", inspirado en getquin: el cromo (navegación
 Degradados, cristal o `backdrop-blur`, sombras en tarjetas en reposo (solo flotan menús, modales y tooltips), etiquetas pequeñas en mayúsculas espaciadas, iconos dentro de cuadrados o círculos de color, numeración `01 / 02`, emoji, violeta o índigo como acento, y fondos crema.
 
 ### Movimiento
-Feedback, no espectáculo: la curva de la tarjeta negra se dibuja al cambiar el resultado (`hero-draw`), los bloques entran escalonados al cambiar de pestaña (`stagger`), las cifras ruedan (`useCountUp`) y los controles responden al pulsarlos. Solo `transform` y `opacity`, y todo tiene alternativa en `prefers-reduced-motion`.
+Feedback, no espectáculo: la curva de la tarjeta negra se dibuja al cambiar el resultado (`hero-draw`), los bloques entran escalonados al cambiar de pestaña (`stagger`), las cifras ruedan (`useCountUp`) y los controles responden al pulsarlos. Solo `transform` y `opacity`, y todo tiene alternativa en `prefers-reduced-motion`. La entrada de los bloques usa `backwards`, no `both`: si al terminar quedara un `transform`, los modales de dentro se centrarían en el bloque y no en la ventana.
 
 ## Notificaciones por Telegram (para asistentes de IA)
 Los asistentes de IA pueden enviar avisos directos al usuario por Telegram usando [scripts/ai-runner/telegram.mjs](scripts/ai-runner/telegram.mjs) (lee automáticamente TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID de .env.local, tanto desde la raíz del repositorio como desde cualquier worktree en .worktrees/).
@@ -280,9 +281,11 @@ Vienen de la épica ([`docs/epicas/simulador-sandbox.md`](docs/epicas/simulador-
 8. **Repositorio público**: `api/_campaign/levels.ts` y `api/_campaign/series.json` contienen fechas reales y series completas, y GitHub las muestra. Ocultarlas por id no impide leerlas en el código. Es un riesgo aceptado (SBX-28); cerrarlo exige mover las series a almacenamiento privado.
 9. **Límite de funciones de Vercel**: el plan Hobby admite 12 funciones y `api/` tiene ya 10 entradas sin prefijo `_` (`search`, `etf`, `quotes`, `history`, `plan`, `delete-account`, `digest`, `sandbox`, `news/ingest`, `news/pipeline`). No añadas un endpoint nuevo: añade una acción a `api/sandbox.ts`, como indica la épica. Los módulos con `_` son auxiliares importados por los endpoints.
 10. **Precio atrasado con mercado cerrado**: el sandbox y los retos usan el último cierre de Yahoo (fuente no oficial, con posible retraso de unos 15 minutos). Quien conoce lo que pasa después del cierre puede operar con un precio ya desfasado. Es un riesgo aceptado (SBX-28). Cualquier cambio de precios debe respetar `isMarketOpen` y `priceAsOf`.
-11. **Escrituras del sandbox**: RLS solo da `SELECT` propio. Las escrituras van por RPC con `service_role` y bloqueo optimista (`SandboxStore.updatePortfolio` con `expectedStatus` / `expectedSimulatedMonth`). Hay índices únicos parciales: una cartera activa por usuario y modo (`sandbox`, `campaign_history`) y un reto en vivo activo por tipo. Una violación responde `409 active_portfolio_exists` o `409 active_challenge_exists`. Límites del motor: `MAX_LEDGER_EUR`, `MAX_LEDGER_SHARES` y `MAX_LEDGER_PRICE` (`src/engine/sandbox/ledger.ts`). El cuerpo HTTP admite 64 KB como máximo (`413`), y los `500` no devuelven el mensaje interno.
+11. **Escrituras del sandbox**: RLS solo da `SELECT` propio. Las escrituras van por RPC con `service_role` y bloqueo optimista (`SandboxStore.updatePortfolio` con `expectedStatus` / `expectedSimulatedMonth`). Hay índices únicos parciales: una cartera activa por usuario y modo (`sandbox`, `campaign_history`) y un reto en vivo activo por tipo. Una violación responde `409 active_portfolio_exists` o `409 active_challenge_exists`. Límites del motor: `MAX_LEDGER_EUR`, `MAX_LEDGER_SHARES` y `MAX_LEDGER_PRICE` (`src/engine/sandbox/ledger.ts`). El cuerpo HTTP admite 64 KB como máximo (`413`), y los `500` no devuelven el mensaje interno. `campaign_start` solo archiva la partida en curso con `confirmArchive: true`; sin él responde `409 active_portfolio_exists`. Repetir una `idempotencyKey` con otra cantidad da `409 duplicate`.
 12. **`portfolioId` ajeno**: `state`, `buy`, `sell`, `reset`, `campaign_*` y `live_*` responden `404 portfolio_not_found` si la cartera no es del usuario o no es del modo pedido, sin revelar si existe en otra cuenta. El `userId` del cuerpo se ignora.
 13. **Ingesta de noticias sin programar**: `vercel.json` solo programa `/api/news/pipeline`. `/api/news/ingest` no tiene cron en el repo, así que si nada más lo dispara, el pipeline analiza titulares viejos. Confírmalo antes de cambiar el cron.
+14. **Cambio de cuenta sin recargar**: monta toda vista con datos de cuenta con `key={accountScopeKey(auth.user?.id)}` y descarta las respuestas tardías con `createRequestGuard`, como `SandboxView` y `CampanaView`. Sin eso, al cerrar sesión y entrar con otra cuenta se ven las cifras de la anterior.
+15. **Reto en vivo sin precios al cerrar**: si faltan cierres o eventos de algún ETF, el reto sigue `active` con `hasEnded: true` y sin estrellas, y se reintenta en cada lectura. No guardes nunca una puntuación con precios a coste: una vez guardada ya no se recalcula.
 
 ## Variables de entorno
 Ver [`.env.example`](.env.example), que documenta cada variable. Las que usa la app:
