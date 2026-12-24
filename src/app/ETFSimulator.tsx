@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
@@ -108,6 +108,18 @@ export function ETFSimulator() {
     setActiveTab(next);
     setMobileMoreOpen(false);
   };
+
+  // Cada pestaña se abre desde arriba, se llegue por la vía que se llegue. Se hace antes de pintar
+  // para que no se vea el salto, y con `instant` porque index.css pone `scroll-behavior: smooth`.
+  // Recargar abre siempre la inicial: durante la carga (`null`) el navegador no debe darle la altura
+  // de la anterior. Después vuelve a `auto` para que Atrás funcione en los enlaces internos.
+  const lastTabRef = useRef<TabId | null>(null);
+  useLayoutEffect(() => {
+    if (lastTabRef.current === activeTab) return;
+    window.history.scrollRestoration = lastTabRef.current === null ? 'manual' : 'auto';
+    lastTabRef.current = activeTab;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [activeTab]);
 
   // Estado para ciclo histórico individual seleccionado y capital base de prueba
   const [selectedCycleId, setSelectedCycleId] = useState<string | null>(null);
@@ -409,7 +421,8 @@ export function ETFSimulator() {
               <h1 className="text-[22px] font-semibold leading-8 tracking-[-0.01em] sm:text-2xl">{screen.title}</h1>
               <p className="mt-0.5 text-sm text-slate-600">{screen.subtitle}</p>
             </div>
-            <div className="shrink-0">
+            {/* El tope reserva sitio al título: si la barra no cabe (plan cargado), pasa a dos filas */}
+            <div className="shrink-0 sm:max-w-[calc(100%-14rem)]">
               <AccountBar
                 params={params}
                 etfs={etfs}
@@ -476,7 +489,7 @@ export function ETFSimulator() {
           <Tabs.Panel value="campana">
             <CampanaView
               onOpenAuth={() => setAuthModalOpen(true)}
-              onOpenCalculator={() => setActiveTab('overview')}
+              onOpenCalculator={() => selectTab('overview')}
             />
           </Tabs.Panel>
 

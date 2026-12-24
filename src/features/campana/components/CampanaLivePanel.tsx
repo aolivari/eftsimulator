@@ -649,13 +649,15 @@ function LiveChallengesListView({
                           {getBrokerName(active.brokerId)}
                         </span>
                       </div>
-                      <p className="num text-xs text-slate-700">
-                        {formatRemainingText(
-                          active.daysRemaining,
-                          active.remainingMs,
-                          active.hasEnded,
-                        )}{' '}
-                        · Cierre: {formatDateTimeEs(active.endsAt)}
+                      <p className="text-xs text-slate-700">
+                        <span className={active.hasEnded ? undefined : 'num'}>
+                          {formatRemainingText(
+                            active.daysRemaining,
+                            active.remainingMs,
+                            active.hasEnded,
+                          )}
+                        </span>{' '}
+                        · Cierre:&nbsp;<span className="num">{formatDateTimeEs(active.endsAt)}</span>
                       </p>
                     </div>
 
@@ -912,9 +914,9 @@ function LiveChallengesListView({
                             )}
                           </span>
                         </span>
-                        <span className="num text-slate-600">
-                          {getBrokerName(activeAttempt.brokerId)} · Cierra el{' '}
-                          {formatDateTimeEs(activeAttempt.endsAt)}
+                        <span className="text-slate-600">
+                          {getBrokerName(activeAttempt.brokerId)} ·{' '}
+                          Cierra&nbsp;el&nbsp;<span className="num">{formatDateTimeEs(activeAttempt.endsAt)}</span>
                         </span>
                       </div>
                       <div
@@ -1007,11 +1009,15 @@ function LiveChallengesListView({
                         {getBrokerName(item.brokerId)}
                       </span>
                     </div>
-                    <p className="num text-xs text-slate-600">
-                      {formatDateShortEs(item.startedAt)} – {formatDateShortEs(item.finishedAt)}
-                      {item.scoreSummary
-                        ? ` · Valor final: ${formatEurExact(item.scoreSummary.userFinalValue)}`
-                        : ''}
+                    <p className="text-xs text-slate-600">
+                      <span className="num">{formatDateShortEs(item.startedAt)}</span> –{' '}
+                      <span className="num">{formatDateShortEs(item.finishedAt)}</span>
+                      {item.scoreSummary && (
+                        <>
+                          {' '}·{' '}
+                          Valor&nbsp;final:&nbsp;<span className="num">{formatEurExact(item.scoreSummary.userFinalValue)}</span>
+                        </>
+                      )}
                     </p>
                   </div>
 
@@ -1505,9 +1511,9 @@ function LiveChallengeActiveView({
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-0.5">
                 <span className="inline-flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
-                  <span className="num">
-                    Inicio: {formatDateTimeEs(snapshot.startedAt)} · Cierre:{' '}
-                    {formatDateTimeEs(snapshot.endsAt)}
+                  <span>
+                    Inicio: <span className="num">{formatDateTimeEs(snapshot.startedAt)}</span> ·{' '}
+                    Cierre:&nbsp;<span className="num">{formatDateTimeEs(snapshot.endsAt)}</span>
                   </span>
                 </span>
                 <span className="inline-flex items-center gap-1">
@@ -2273,9 +2279,9 @@ function LiveChallengeResultView({
               <h3 className="text-lg sm:text-xl font-semibold text-slate-900">
                 Resultado del reto en vivo ({snapshot.challenge.durationDays ?? 0} días)
               </h3>
-              <p className="num text-xs text-slate-600">
-                Periodo evaluado: {formatDateTimeEs(snapshot.startedAt)} –{' '}
-                {formatDateTimeEs(result.finishedAt)} · Valoración congelada con cierres diarios en EUR hasta la fecha límite.
+              <p className="text-xs text-slate-600">
+                Periodo evaluado: <span className="num">{formatDateTimeEs(snapshot.startedAt)}</span> –{' '}
+                <span className="num">{formatDateTimeEs(result.finishedAt)}</span> · Valoración congelada con cierres diarios en EUR hasta la fecha límite.
               </p>
             </div>
 
