@@ -294,9 +294,13 @@ export function CampanaResultPanel({
                 <Badge tone="slate">{brokerName}</Badge>
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                   <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
-                  <span>{result.reveal.periodLabel}</span>
-                  <span className="num text-slate-500">
-                    ({result.reveal.startMonth} – {result.reveal.endMonth} · {snapshot.totalMonths} meses)
+                  <span>
+                    {result.reveal.periodLabel}{' '}
+                    <span className="text-slate-500">
+                      (<span className="num">{result.reveal.startMonth}</span> –{' '}
+                      <span className="num">{result.reveal.endMonth}</span> ·{' '}
+                      <span className="num">{snapshot.totalMonths} meses</span>)
+                    </span>
                   </span>
                 </span>
               </div>
@@ -489,7 +493,7 @@ export function CampanaResultPanel({
               )}
             </div>
             <p className="text-xs text-white/65 leading-relaxed">
-              Completados los <span className="num text-white/90">{snapshot.totalMonths}</span> meses del recorrido ({result.reveal.startMonth} a {result.reveal.endMonth}).
+              Completados los <span className="num text-white/90">{snapshot.totalMonths}</span> meses del recorrido (<span className="num">{result.reveal.startMonth}</span> a <span className="num">{result.reveal.endMonth}</span>).
             </p>
           </div>
 
@@ -756,7 +760,7 @@ export function CampanaResultPanel({
         {result.tradeFacts.length === 0 ? (
           <Card.Body>
             <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-700 leading-relaxed">
-              No ejecutaste órdenes manuales de compra ni de venta durante este nivel. El capital inicial y las aportaciones mensuales permanecieron en efectivo hasta el cierre ({result.reveal.endMonth}).
+              No ejecutaste órdenes manuales de compra ni de venta durante este nivel. El capital inicial y las aportaciones mensuales permanecieron en efectivo hasta el cierre (<span className="num">{result.reveal.endMonth}</span>).
             </div>
           </Card.Body>
         ) : (
@@ -805,11 +809,13 @@ export function CampanaResultPanel({
 
                   <p className="text-sm text-slate-700 leading-relaxed">{fact.summary}</p>
 
-                  <p className="num text-xs text-slate-500">
-                    {shares4Fmt.format(fact.shares)} part. a {priceFmt.format(fact.price)} € ·
-                    Importe bruto {formatEurExact(fact.amount)} · Comisión{' '}
-                    {formatEurExact(fact.fee)} · Precio final en {result.reveal.endMonth}:{' '}
-                    {priceFmt.format(fact.finalPrice)} €
+                  <p className="text-xs text-slate-500">
+                    <span className="num">{shares4Fmt.format(fact.shares)} part.</span> a{' '}
+                    <span className="num">{priceFmt.format(fact.price)} €</span> · Importe bruto{' '}
+                    <span className="num">{formatEurExact(fact.amount)}</span> · Comisión{' '}
+                    <span className="num">{formatEurExact(fact.fee)}</span> · Precio final en{' '}
+                    <span className="num">{result.reveal.endMonth}</span>:{' '}
+                    <span className="num">{priceFmt.format(fact.finalPrice)} €</span>
                   </p>
                 </article>
               );
