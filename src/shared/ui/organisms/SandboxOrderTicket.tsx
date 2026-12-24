@@ -495,10 +495,10 @@ export function SandboxOrderTicket({
 
               <div className="flex items-center justify-between gap-3 px-3.5 py-2">
                 <dt className="text-slate-600">{priceDateLabel}</dt>
-                <dd className="num text-right font-medium text-slate-900">
+                <dd className="text-right font-medium text-slate-900">
                   {priceDateText ? (
                     <>
-                      {priceDateText}
+                      <span className="num">{priceDateText}</span>
                       {isMarketOpen === false ? ' (último cierre)' : ''}
                     </>
                   ) : (
