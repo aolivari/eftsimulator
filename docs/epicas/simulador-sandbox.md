@@ -732,6 +732,7 @@ Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas n
   9. **`npm run test:ui`**: primera suite para la lógica de los formularios y del cambio de cuenta.
 - Encontrado y corregido al probar en el navegador:
   - Escape en un campo numérico confirmaba lo escrito en lugar de descartarlo, también en las calculadoras.
+  - Un valor escrito sin dar el foco al campo (herramientas de accesibilidad) no se confirmaba, y el alta usaba el anterior.
   - Tras cerrar sesión, el formulario de acceso conservaba el email y la contraseña de la cuenta anterior.
   - Los modales abiertos dentro de un bloque con animación de entrada se centraban en ese bloque y no en la ventana. El de "Abandonar reto" quedaba fuera de la pantalla.
 - Verificado: `test:sandbox` (234/234), `test:ui` (8/8), `test:holdings` (9/9), `test:pipeline` (5/5), `npx tsc -b`, tipos de `api/`, `npm run lint` y `npm run build`. En el navegador, con el código real de `api/` y cuentas, base de datos y mercado simulados en local: tarjetas 1 a 7, y la barra inferior con "Más" a 320, 360, 375, 740 (apaisado) y 768 px. Es una emulación: no se ha probado en un teléfono real, ni contra Supabase ni en producción.

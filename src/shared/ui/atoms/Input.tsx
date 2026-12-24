@@ -100,8 +100,8 @@ export function BufferedNumberInput({
   const parseStrict = (raw: string) =>
     parseNumberInput(raw, { min, max, decimals: allowDecimals ? decimals : 0 });
 
-  const commitOrReject = () => {
-    const parsed = parseStrict(text);
+  const commitOrReject = (raw: string) => {
+    const parsed = parseStrict(raw);
     setHasChanged(false);
     setIsRejected(!parsed.ok);
     onValidityChange?.(parsed.ok ? null : parsed.issue);
@@ -111,13 +111,13 @@ export function BufferedNumberInput({
     setText(formatNumberValue(parsed.value, decimals));
   };
 
-  const commit = () => {
+  const commit = (raw = text) => {
     if (invalidMode === 'reject') {
-      commitOrReject();
+      commitOrReject(raw);
       return;
     }
 
-    const clean = text.trim().replace(',', '.');
+    const clean = raw.trim().replace(',', '.');
     const parsed = clean === '' ? 0 : parseFloat(clean);
     if (isNaN(parsed)) {
       setText(formatNumberValue(value, decimals));
@@ -179,6 +179,11 @@ export function BufferedNumberInput({
         }}
         onChange={(e) => {
           setText(e.target.value);
+          if (!isFocused) {
+            // Escrito sin dar el foco al campo (herramientas de accesibilidad): ningún `blur` lo confirmaría.
+            commit(e.target.value);
+            return;
+          }
           setHasChanged(true);
           // Tras un rechazo, el aviso desaparece en cuanto lo escrito vuelve a ser válido.
           if (isRejected && parseStrict(e.target.value).ok) {
