@@ -200,8 +200,11 @@ export function CampanaLevelMap({
                   {activeGame.publicTitle}
                 </span>
               </div>
-              <p className="num text-sm text-slate-700">
-                Partida en curso · Mes {activeGame.simulatedMonth} de {activeGame.totalMonths}
+              <p className="text-sm text-slate-700">
+                Partida en curso ·{' '}
+                <span className="num">
+                  Mes {activeGame.simulatedMonth} de {activeGame.totalMonths}
+                </span>
               </p>
               <p className="text-xs text-slate-600">
                 Bróker de la partida: <strong className="font-medium text-slate-900">{activeBrokerName}</strong>
@@ -495,8 +498,9 @@ export function CampanaLevelMap({
                     </div>
                     <div>
                       <span className="text-slate-600 block">Capital obligatorio</span>
-                      <span className="num font-semibold text-slate-900">
-                        {formatCurrency(level.initialCapital)} € + {formatCurrency(level.monthlyContribution)} €/mes
+                      <span className="font-semibold text-slate-900">
+                        <span className="num">{formatCurrency(level.initialCapital)} €</span> +{' '}
+                        <span className="num">{formatCurrency(level.monthlyContribution)} €/mes</span>
                       </span>
                     </div>
                     <div>

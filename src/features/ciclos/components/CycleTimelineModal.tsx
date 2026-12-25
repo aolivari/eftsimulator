@@ -24,6 +24,7 @@ import {
   PRESET_TIMELINE_PLANS,
   getDefault10YearTimelinePlan,
 } from '../../../data/multiYearTimelinePresets';
+import { formatSignedPercent } from '../../../shared/utils';
 import type { CycleTimelineModalProps } from '../types';
 
 export default function CycleTimelineModal({
@@ -220,14 +221,14 @@ export default function CycleTimelineModal({
         <div className="px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200/80 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3">
             <div className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center shrink-0 text-slate-500">
-              <ShieldAlert className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+              <ShieldAlert className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
             <div>
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <h3 className="text-sm sm:text-lg font-semibold text-slate-900 tracking-tight leading-tight">
                   Diseñador de Estrés & Shocks
                 </h3>
-                <span className="text-[13px] font-semibold px-1.5 sm:px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200">
+                <span className="shrink-0 whitespace-nowrap text-[13px] font-semibold px-1.5 sm:px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200">
                   {planYears} Años
                 </span>
               </div>
@@ -249,9 +250,9 @@ export default function CycleTimelineModal({
 
         <div className="px-3.5 sm:px-6 py-3 sm:py-5 overflow-y-auto space-y-4 sm:space-y-6 flex-1">
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
               <label className="text-[13px] sm:text-xs font-semibold text-slate-600 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-amber-500" />
                 <span>Plantillas de Estrés & Ciclos ({planYears} años)</span>
               </label>
               <span className="text-[13px] text-slate-600 font-medium">Selecciona para cargar</span>
@@ -278,7 +279,7 @@ export default function CycleTimelineModal({
                         </span>
                         {isSelected && <Check className="w-3.5 h-3.5 text-orange-600" />}
                       </div>
-                      <div className="font-semibold text-xs text-slate-900 group-hover:text-orange-600 transition-colors line-clamp-1">
+                      <div className="font-semibold text-xs text-slate-900 group-hover:text-orange-600 transition-colors line-clamp-2 sm:line-clamp-1">
                         {preset.name}
                       </div>
                       <p className="text-[13px] text-slate-600 line-clamp-2 leading-relaxed">
@@ -298,12 +299,12 @@ export default function CycleTimelineModal({
 
           <div className="p-4 rounded-lg bg-slate-50 border border-slate-200/90 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-xs font-semibold text-slate-800">
                   Línea Temporal Resultante
                 </span>
                 <span
-                  className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                  className={`whitespace-nowrap text-xs font-bold px-2 py-0.5 rounded-full ${
                     isYearsMatched
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                       : 'bg-amber-100 text-amber-900 border border-amber-200'
@@ -363,7 +364,7 @@ export default function CycleTimelineModal({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[13px] font-medium text-slate-600">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="flex items-center gap-1">
                   <span className="w-2.5 h-2.5 rounded-full bg-data-500" />
                   Expansión
@@ -485,11 +486,7 @@ export default function CycleTimelineModal({
                                 ? 'Rebote'
                                 : 'Lateral'}
                               ) · RV:{' '}
-                              {tmpl.annualReturnEstimates.global_equity &&
-                              tmpl.annualReturnEstimates.global_equity > 0
-                                ? `+${tmpl.annualReturnEstimates.global_equity}`
-                                : tmpl.annualReturnEstimates.global_equity}
-                              %/año
+                              {formatSignedPercent(tmpl.annualReturnEstimates.global_equity ?? 0)}/año
                             </option>
                           ))}
                         </select>
@@ -534,10 +531,10 @@ export default function CycleTimelineModal({
                               rvReturn >= 0 ? 'text-emerald-700' : 'text-rose-600'
                             }`}
                           >
-                            RV: {rvReturn >= 0 ? `+${rvReturn}` : rvReturn}%
+                            RV: {formatSignedPercent(rvReturn)}
                           </div>
                           <div className="text-[13px] text-slate-600 font-bold">
-                            Bonos: {bondReturn >= 0 ? `+${bondReturn}` : bondReturn}%
+                            Bonos: {formatSignedPercent(bondReturn)}
                           </div>
                         </div>
                       </div>

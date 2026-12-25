@@ -23,7 +23,7 @@ import type {
   PortfolioHistoricalSimulationResult,
   MultiYearCycleSimulationResult,
 } from '../../../types';
-import { formatCurrency } from '../../utils';
+import { formatCurrency, formatSignedPercent } from '../../utils';
 
 export interface GrowthChartProps {
   results: BrokerResult[];
@@ -117,6 +117,11 @@ export function GrowthChart({
   const standardTicks = [0, 1, 2, 3, 4].map((i) => i * niceStep);
   const formatK = (val: number) =>
     val === 0 ? '0' : `${(val / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })}k`;
+  // Desde el millón, el importe entero no cabe en el eje y el € bajaría a otra línea
+  const formatAxisEuros = (val: number) =>
+    Math.abs(val) >= 1_000_000
+      ? `${(val / 1_000_000).toLocaleString('de-DE', { maximumFractionDigits: 2 })} M€`
+      : `${formatCurrency(val)} €`;
 
   // ──────────────────────────────────────────────────────────────────────────
   // TOOLTIPS PERSONALIZADOS
@@ -131,10 +136,10 @@ export function GrowthChart({
         {payload.map((entry: any) => (
           <div key={entry.dataKey} className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: entry.color }} />
+              <div className="w-2.5 h-2.5 shrink-0 rounded-full" style={{ backgroundColor: entry.color }} />
               <span className="text-slate-600 font-bold">{entry.name}</span>
             </div>
-            <span className="font-semibold text-slate-900">{formatCurrency(entry.value)} €</span>
+            <span className="num font-semibold text-slate-900">{formatCurrency(entry.value)} €</span>
           </div>
         ))}
       </div>
@@ -154,21 +159,22 @@ export function GrowthChart({
 
     return (
       <div className="bg-white border border-slate-200 rounded-md p-3 shadow-lg max-w-xs text-xs space-y-2">
-        <div className="border-b border-slate-100 pb-1.5 flex items-center justify-between">
+        <div className="border-b border-slate-100 pb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <span className="font-semibold text-slate-900">{label}</span>
           <span
             className={`font-semibold text-[13px] px-1.5 py-0.2 rounded ${
               profit >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
             }`}
           >
-            {profit >= 0 ? '+' : ''}{formatCurrency(profit)} € ({returnPct >= 0 ? '+' : ''}{returnPct}%)
+            <span className="num">{profit >= 0 ? '+' : ''}{formatCurrency(profit)} €</span>{' '}
+            <span className="num">({formatSignedPercent(returnPct)})</span>
           </span>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-700 font-bold">Valor de Tu Cartera:</span>
-            <span className="font-semibold text-slate-900">{formatCurrency(portfolioVal)} €</span>
+            <span className="num font-semibold text-slate-900">{formatCurrency(portfolioVal)} €</span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-600 font-medium">Aportado acumulado:</span>
@@ -176,14 +182,14 @@ export function GrowthChart({
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-600 font-medium">Ref. Plan en S&P 500:</span>
-            <span className="font-bold text-slate-700">{formatCurrency(sp500Val)} €</span>
+            <span className="num font-bold text-slate-700">{formatCurrency(sp500Val)} €</span>
           </div>
         </div>
 
         {drawdownPct < 0 && (
           <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[13px] font-bold text-rose-600">
             <span>Caída desde pico:</span>
-            <span>{drawdownPct}%</span>
+            <span className="num">{formatSignedPercent(drawdownPct)}</span>
           </div>
         )}
       </div>
@@ -207,7 +213,7 @@ export function GrowthChart({
 
     return (
       <div className="bg-white border border-slate-200 rounded-md p-3 shadow-lg max-w-xs text-xs space-y-2">
-        <div className="border-b border-slate-100 pb-1.5 flex items-center justify-between">
+        <div className="border-b border-slate-100 pb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div>
             <span className="font-semibold text-slate-900">{label}</span>
             {segName && (
@@ -231,14 +237,15 @@ export function GrowthChart({
               profit >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
             }`}
           >
-            {profit >= 0 ? '+' : ''}{formatCurrency(profit)} € ({returnPct >= 0 ? '+' : ''}{returnPct}%)
+            <span className="num">{profit >= 0 ? '+' : ''}{formatCurrency(profit)} €</span>{' '}
+            <span className="num">({formatSignedPercent(returnPct)})</span>
           </span>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-700 font-bold">Valor de Tu Cartera:</span>
-            <span className="font-semibold text-slate-900">{formatCurrency(portfolioVal)} €</span>
+            <span className="num font-semibold text-slate-900">{formatCurrency(portfolioVal)} €</span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-600 font-medium">Aportado acumulado (DCA):</span>
@@ -252,7 +259,7 @@ export function GrowthChart({
           ) : (
             <div className="flex items-center justify-between gap-4">
               <span className="text-slate-600 font-medium">Ref. Plan en S&P 500:</span>
-              <span className="font-bold text-slate-700">{formatCurrency(sp500Val)} €</span>
+              <span className="num font-bold text-slate-700">{formatCurrency(sp500Val)} €</span>
             </div>
           )}
         </div>
@@ -260,7 +267,7 @@ export function GrowthChart({
         {drawdownPct < 0 && (
           <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[13px] font-bold text-rose-600">
             <span>Caída desde pico:</span>
-            <span>{drawdownPct}%</span>
+            <span className="num">{formatSignedPercent(drawdownPct)}</span>
           </div>
         )}
       </div>
@@ -421,12 +428,13 @@ export function GrowthChart({
                 tick={{ fontSize: 12, fill: '#6b6b6b', fontFamily: 'Geist Mono, ui-monospace, monospace' }}
                 tickLine={false}
                 axisLine={{ stroke: '#d4d4d4' }}
+                minTickGap={16}
               />
               <YAxis
                 tick={{ fontSize: 12, fill: '#6b6b6b', fontFamily: 'Geist Mono, ui-monospace, monospace' }}
                 tickLine={false}
                 axisLine={false}
-                tickFormatter={(val: number) => `${formatCurrency(val)} €`}
+                tickFormatter={formatAxisEuros}
                 domain={['auto', 'auto']}
                 width={70}
               />
@@ -505,12 +513,13 @@ export function GrowthChart({
                 tick={{ fontSize: 12, fill: '#6b6b6b', fontFamily: 'Geist Mono, ui-monospace, monospace' }}
                 tickLine={false}
                 axisLine={{ stroke: '#d4d4d4' }}
+                minTickGap={16}
               />
               <YAxis
                 tick={{ fontSize: 12, fill: '#6b6b6b', fontFamily: 'Geist Mono, ui-monospace, monospace' }}
                 tickLine={false}
                 axisLine={false}
-                tickFormatter={(val: number) => `${formatCurrency(val)} €`}
+                tickFormatter={formatAxisEuros}
                 domain={['auto', 'auto']}
                 width={70}
               />
@@ -597,6 +606,7 @@ export function GrowthChart({
                 tick={{ fontSize: 12, fill: '#6b6b6b', fontFamily: 'Geist Mono, ui-monospace, monospace' }}
                 tickLine={false}
                 axisLine={{ stroke: '#d4d4d4' }}
+                minTickGap={16}
               />
               <YAxis
                 tick={{ fontSize: 12, fill: '#6b6b6b', fontFamily: 'Geist Mono, ui-monospace, monospace' }}
@@ -673,7 +683,7 @@ export function GrowthChart({
       {/* ──────────────── Feedback Visual Inmediato Debajo de la Gráfica ──────────────── */}
       {isMultiYearMode && multiYearSimulation && (
         <div className="px-5 pb-5 sm:px-6 space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200">
             {/* Total Invertido */}
             <div className="bg-white px-4 py-3 space-y-1">
               <span className="block text-xs text-slate-600">
@@ -696,13 +706,15 @@ export function GrowthChart({
                 {formatCurrency(multiYearSimulation.finalCapital)} €
               </div>
               <div
-                className={`num text-xs ${
+                className={`text-xs ${
                   multiYearSimulation.totalProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
                 }`}
               >
-                {multiYearSimulation.totalProfit >= 0 ? '+' : ''}
-                {formatCurrency(multiYearSimulation.totalProfit)} € neto ({multiYearSimulation.totalReturnPct >= 0 ? '+' : ''}
-                {multiYearSimulation.totalReturnPct}%)
+                <span className="num">
+                  {multiYearSimulation.totalProfit >= 0 ? '+' : ''}
+                  {formatCurrency(multiYearSimulation.totalProfit)} €
+                </span>{' '}
+                neto <span className="num">({formatSignedPercent(multiYearSimulation.totalReturnPct)})</span>
               </div>
             </div>
 
@@ -712,7 +724,7 @@ export function GrowthChart({
                 Máxima caída
               </span>
               <div className="num text-lg text-rose-700">
-                {multiYearSimulation.maxDrawdownPct}%
+                {formatSignedPercent(multiYearSimulation.maxDrawdownPct)}
               </div>
               <div className="text-xs text-slate-600">
                 Punto más bajo: año {multiYearSimulation.drawdownYear || 1}
@@ -725,12 +737,12 @@ export function GrowthChart({
                 Rentabilidad anualizada
               </span>
               <div
-                className={`num text-lg ${
+                className={`text-lg ${
                   multiYearSimulation.annualizedReturnPct >= 0 ? 'text-emerald-700' : 'text-rose-600'
                 }`}
               >
-                {multiYearSimulation.annualizedReturnPct >= 0 ? '+' : ''}
-                {multiYearSimulation.annualizedReturnPct}% / año
+                <span className="num">{formatSignedPercent(multiYearSimulation.annualizedReturnPct)}</span>{' '}
+                <span className="whitespace-nowrap text-xs">/ año</span>
               </div>
               <div className="text-xs text-slate-600">
                 {multiYearSimulation.plan.segments.length} fases económicas
@@ -763,7 +775,7 @@ export function GrowthChart({
       {isCycleMode && historicalSimulation && (
         <div className="px-5 pb-5 sm:px-6 space-y-3">
           {/* Métricas clave en fila visual limpia */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200">
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200">
             {/* Total Invertido / Retorno */}
             <div className="bg-white px-4 py-3 space-y-1">
               <span className="block text-xs text-slate-600">
@@ -782,12 +794,19 @@ export function GrowthChart({
               >
                 {historicalSimulation.mode === 'savings_plan'
                   ? `${formatCurrency(historicalSimulation.totalInvested)} €`
-                  : `${historicalSimulation.totalReturnPct >= 0 ? '+' : ''}${historicalSimulation.totalReturnPct}%`}
+                  : formatSignedPercent(historicalSimulation.totalReturnPct)}
               </div>
-              <div className="num text-xs text-slate-600">
-                {historicalSimulation.mode === 'savings_plan'
-                  ? `${historicalSimulation.totalProfit >= 0 ? '+' : ''}${formatCurrency(historicalSimulation.totalProfit)} € neto (${historicalSimulation.totalReturnPct >= 0 ? '+' : ''}${historicalSimulation.totalReturnPct}%)`
-                  : `${historicalSimulation.totalProfit >= 0 ? '+' : ''}${formatCurrency(historicalSimulation.totalProfit)} €`}
+              <div className="text-xs text-slate-600">
+                <span className="num">
+                  {historicalSimulation.totalProfit >= 0 ? '+' : ''}
+                  {formatCurrency(historicalSimulation.totalProfit)} €
+                </span>
+                {historicalSimulation.mode === 'savings_plan' && (
+                  <>
+                    {' '}
+                    neto <span className="num">({formatSignedPercent(historicalSimulation.totalReturnPct)})</span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -797,7 +816,7 @@ export function GrowthChart({
                 Máxima caída
               </span>
               <div className="num text-lg text-rose-700">
-                {historicalSimulation.maxDrawdownPct}%
+                {formatSignedPercent(historicalSimulation.maxDrawdownPct)}
               </div>
               <div className="text-xs text-slate-600">
                 Mínimo en: {historicalSimulation.drawdownTroughDate || 'N/D'}
@@ -831,7 +850,7 @@ export function GrowthChart({
               (historicalSimulation.dcaBenefitVsLumpSumPct ?? 0) > 0 ? (
                 <>
                   <div className="num text-lg text-emerald-700">
-                    +{historicalSimulation.dcaBenefitVsLumpSumPct}%
+                    {formatSignedPercent(historicalSimulation.dcaBenefitVsLumpSumPct ?? 0)}
                   </div>
                   <div className="text-xs text-slate-600">
                     Diferencia frente a invertir todo de golpe
@@ -850,10 +869,10 @@ export function GrowthChart({
                           isBetter ? 'text-emerald-700' : 'text-slate-700'
                         }`}
                       >
-                        {isBetter ? `+${diff}%` : `${diff}%`}
+                        {formatSignedPercent(diff)}
                       </div>
                       <div className="text-xs text-slate-600">
-                        S&P 500: {spReturn > 0 ? `+${spReturn}%` : `${spReturn}%`}
+                        S&P 500: {formatSignedPercent(spReturn)}
                       </div>
                     </>
                   );

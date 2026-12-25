@@ -24,7 +24,7 @@ const pct = (v: number, digits = 0) =>
   `${(v * 100).toLocaleString(NUMBER_LOCALE, {
     maximumFractionDigits: digits,
     minimumFractionDigits: digits,
-  })}%`;
+  })}\u00a0%`;
 const signedPct = (v: number, digits = 1) => `${v >= 0 ? '+' : ''}${pct(v, digits)}`;
 const signedEur = (v: number) => `${v >= 0 ? '+' : '−'}${formatCurrency(Math.abs(v))} €`;
 

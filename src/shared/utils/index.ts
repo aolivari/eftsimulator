@@ -23,6 +23,15 @@ export function formatPercent(value: number, digits = 1): string {
   });
 }
 
+/** Variación con signo: `+116,8 %`, `-53 %`, `0 %`. `maxDigits` son los decimales como mucho. El espacio no se parte. */
+export function formatSignedPercent(value: number, maxDigits = 1): string {
+  const figure = value.toLocaleString(NUMBER_LOCALE, {
+    signDisplay: 'exceptZero',
+    maximumFractionDigits: maxDigits,
+  });
+  return `${figure}\u00a0%`;
+}
+
 export function formatDateShort(date: Date | string): string {
   const parsed = typeof date === 'string' ? new Date(date) : date;
   return dateFmt.format(parsed);

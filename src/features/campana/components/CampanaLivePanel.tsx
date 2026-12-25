@@ -63,6 +63,7 @@ import {
   type LiveChallengesResponseBody,
 } from '../../../types';
 import { CAMPANA_GLOSSARY_ITEMS, CAMPANA_HELP } from '../constants/helpTexts';
+import { useCampanaScreen } from '../hooks/useCampanaScreen';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type { CampanaLivePanelProps, LiveChallengeViewScreen } from '../types';
 
@@ -413,48 +414,50 @@ function LiveComparisonTooltip({ active, payload }: LiveComparisonTooltipProps) 
   const diffPct = point.benchmarkValue > 0 ? (diffEur / point.benchmarkValue) * 100 : 0;
 
   return (
-    <div className="rounded-md border border-slate-200 bg-white p-3 shadow-md text-xs space-y-2 min-w-[230px]">
-      <p className="num font-semibold text-slate-900 border-b border-slate-100 pb-1.5">
-        {formatDateShortEs(`${point.date}T00:00:00.000Z`)} ({point.date})
+    <div className="rounded-md border border-slate-200 bg-white p-3 shadow-md text-xs space-y-2 sm:min-w-[230px]">
+      <p className="font-semibold text-slate-900 border-b border-slate-100 pb-1.5">
+        <span className="num">{formatDateShortEs(`${point.date}T00:00:00.000Z`)}</span>{' '}
+        <span className="num">({point.date})</span>
       </p>
 
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <span className="flex items-center gap-1.5 text-slate-700">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#1d5fbf]" aria-hidden="true" />
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#1d5fbf]" aria-hidden="true" />
             Tu cartera
           </span>
-          <span className="num font-semibold text-slate-900">
+          <span className="num ml-auto font-semibold text-slate-900">
             {formatEurExact(point.userValue)}
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <span className="flex items-center gap-1.5 text-slate-600">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#8a8a8a]" aria-hidden="true" />
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#8a8a8a]" aria-hidden="true" />
             Plan automático (VWCE)
           </span>
-          <span className="num font-medium text-slate-900">
+          <span className="num ml-auto font-medium text-slate-900">
             {formatEurExact(point.benchmarkValue)}
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <span className="flex items-center gap-1.5 text-slate-600">
             <span
-              className="inline-block w-3 border-t-2 border-dashed border-[#141414]"
+              className="inline-block w-3 shrink-0 border-t-2 border-dashed border-[#141414]"
               aria-hidden="true"
             />
             Capital inicial
           </span>
-          <span className="num text-slate-900">{formatEurExact(point.totalDeposited)}</span>
+          <span className="num ml-auto text-slate-900">{formatEurExact(point.totalDeposited)}</span>
         </div>
       </div>
 
-      <div className="border-t border-slate-100 pt-1.5 flex items-center justify-between gap-4">
+      <div className="border-t border-slate-100 pt-1.5 flex flex-wrap items-center justify-between gap-x-4">
         <span className="text-slate-600">Diferencia</span>
-        <span className={`num font-semibold ${resultToneOnLight(diffEur)}`}>
-          {formatSignedEur(diffEur)} ({formatSignedPercent(diffPct)})
+        <span className={`ml-auto text-right font-semibold ${resultToneOnLight(diffEur)}`}>
+          <span className="num">{formatSignedEur(diffEur)}</span>{' '}
+          <span className="num">({formatSignedPercent(diffPct)})</span>
         </span>
       </div>
     </div>
@@ -1863,9 +1866,9 @@ function LiveChallengeActiveView({
                           <p className="text-xs text-slate-700 truncate">
                             {etf?.name ?? pos.ticker}
                           </p>
-                          <p className="num text-xs text-slate-600">
-                            {shares4Fmt.format(pos.shares)} part. · Coste medio{' '}
-                            {priceFmt.format(pos.averagePrice)} €
+                          <p className="text-xs text-slate-600">
+                            <span className="num">{shares4Fmt.format(pos.shares)} part.</span> · Coste medio{' '}
+                            <span className="num">{priceFmt.format(pos.averagePrice)} €</span>
                           </p>
                         </div>
 
@@ -2802,6 +2805,7 @@ function LiveChallengeResultView({
 
 export function CampanaLivePanel({ onBackToHistory }: CampanaLivePanelProps) {
   const [screen, setScreen] = useState<LiveChallengeViewScreen>('list');
+  useCampanaScreen(screen);
   const [challengesData, setChallengesData] = useState<LiveChallengesResponseBody | null>(null);
   const [loadingList, setLoadingList] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);

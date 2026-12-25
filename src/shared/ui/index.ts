@@ -15,7 +15,7 @@ export {
 } from './molecules/GlossaryPanel';
 export { Card } from './compound/Card';
 export { Modal, type ModalRootProps } from './compound/Modal';
-export { Tabs, type TabsRootProps, type TabsBottomBarItem } from './compound/Tabs';
+export { Tabs, useOpenFromTop, type TabsRootProps, type TabsBottomBarItem } from './compound/Tabs';
 export {
   ViewTemplate,
   type ViewTemplateRootProps,

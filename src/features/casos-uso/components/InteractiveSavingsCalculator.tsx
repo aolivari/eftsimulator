@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Calculator, Sparkles } from 'lucide-react';
 import type { CostComparisonParams } from '../../../types';
 import { calculateCostComparison } from '../../../engine/businessCases';
-import { formatCurrency, NUMBER_LOCALE } from '../../../shared/utils';
+import { formatCurrency, formatSignedPercent, NUMBER_LOCALE } from '../../../shared/utils';
 import { BufferedNumberInput } from '../../../shared/ui';
 
 interface InteractiveSavingsCalculatorProps {
@@ -266,7 +266,7 @@ export function InteractiveSavingsCalculator({ initialParams }: InteractiveSavin
                   {euros(comparison.simulator.finalBalance)}
                 </td>
                 <td className="num py-3.5 px-3 text-right text-emerald-700">
-                  +{comparison.percentageGain} % más
+                  {formatSignedPercent(comparison.percentageGain)} más
                 </td>
               </tr>
             </tbody>
