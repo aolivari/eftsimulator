@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
-import { parseNumberInput, type NumberInputIssue } from '../../utils';
+import { clampNumberInput, parseNumberInput, type NumberInputIssue } from '../../utils';
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   icon?: React.ReactNode;
@@ -97,8 +97,8 @@ export function BufferedNumberInput({
     }
   }, [value, isFocused, decimals, isRejected]);
 
-  const parseStrict = (raw: string) =>
-    parseNumberInput(raw, { min, max, decimals: allowDecimals ? decimals : 0 });
+  const limits = { min, max, decimals: allowDecimals ? decimals : 0 };
+  const parseStrict = (raw: string) => parseNumberInput(raw, limits);
 
   const commitOrReject = (raw: string) => {
     const parsed = parseStrict(raw);
@@ -117,20 +117,16 @@ export function BufferedNumberInput({
       return;
     }
 
-    const clean = raw.trim().replace(',', '.');
-    const parsed = clean === '' ? 0 : parseFloat(clean);
-    if (isNaN(parsed)) {
-      setText(formatNumberValue(value, decimals));
-      setHasChanged(false);
-      return;
-    }
-    let clamped = Math.max(min, parsed);
-    if (max !== undefined) clamped = Math.min(max, clamped);
-    if (!allowDecimals) clamped = Math.round(clamped);
-
-    onCommit(clamped);
-    setText(formatNumberValue(clamped, decimals));
+    const next = clampNumberInput(raw, limits);
+    if (next !== null) onCommit(next);
+    // Lo que no es un número vuelve al último valor.
+    setText(formatNumberValue(next ?? value, decimals));
     setHasChanged(false);
+  };
+
+  /** Sin cambios no hay nada que confirmar: lo que se ve está redondeado y pisaría el valor exacto. */
+  const commitChanges = () => {
+    if (hasChanged) commit();
   };
 
   /** Vuelve al último valor confirmado. */
@@ -145,7 +141,7 @@ export function BufferedNumberInput({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
-      commit();
+      commitChanges();
       (e.target as HTMLInputElement).blur();
     } else if (e.key === 'Escape') {
       discardOnBlurRef.current = true;
@@ -175,7 +171,7 @@ export function BufferedNumberInput({
             discard();
             return;
           }
-          commit();
+          commitChanges();
         }}
         onChange={(e) => {
           setText(e.target.value);
