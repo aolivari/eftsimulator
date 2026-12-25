@@ -7,13 +7,22 @@
 //
 // Reutilizable tanto en el servidor (`api/sandbox.ts`) como en la previsualización de órdenes (SBX-14).
 import { SHARES_DECIMALS } from '../../types/sandbox.js';
-import type { EUR, LedgerRejectionCode, LedgerState, Shares } from '../../types/sandbox.js';
+import type {
+  BuyOperation,
+  EUR,
+  LedgerOperation,
+  LedgerRejectionCode,
+  LedgerState,
+  SellOperation,
+  Shares,
+} from '../../types/sandbox.js';
 import { calculateOrderFee, getBrokerRule } from './fees.js';
 import type { OrderFeeOptions } from './fees.js';
 import {
   MAX_LEDGER_EUR,
   MAX_LEDGER_PRICE,
   MAX_LEDGER_SHARES,
+  createEmptyState,
   orderAmount,
   quoteBuy,
   quoteSell,
@@ -216,4 +225,65 @@ export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput)
   }
   const fee = gross > 0 ? calculateOrderFee(input.brokerId, 'sell', gross) : 0;
   return quoteSell(state, { ticker: input.ticker, price: input.price, fee, shares: input.shares });
+}
+
+/** Orden manual tal como la pide el usuario, antes de que el servidor fije el precio. */
+export interface ManualOrderRequest {
+  side: 'buy' | 'sell';
+  ticker: string;
+  /** Participaciones exactas. Una venta sin `shares` es de toda la posición. */
+  shares?: Shares;
+  /** Importe total de una compra, comisión incluida. */
+  budget?: EUR;
+}
+
+/** Participaciones que había de ese ETF justo antes de `recorded`. */
+function sharesHeldBeforeOrder(
+  operations: readonly LedgerOperation[],
+  recorded: BuyOperation | SellOperation,
+): Shares {
+  let held = 0;
+  for (const op of operations) {
+    if (op.idempotencyKey === recorded.idempotencyKey) break;
+    if (op.type === 'buy' && op.ticker === recorded.ticker) held = roundShares(held + op.shares);
+    if (op.type === 'sell' && op.ticker === recorded.ticker) held = roundShares(held - op.shares);
+  }
+  return held;
+}
+
+/**
+ * Distingue un reintento (misma clave, misma orden) de una clave reutilizada con otra cantidad.
+ *
+ * El libro no guarda si se pidió un importe, unas participaciones o la posición entera, así que se
+ * recalcula cuántas participaciones daría la petición con el precio y el bróker de la operación ya
+ * registrada. `operations` es el libro completo, en orden, con `recorded` dentro.
+ */
+export function isSameManualOrder(
+  recorded: LedgerOperation,
+  request: ManualOrderRequest,
+  context: { brokerId: string; operations: readonly LedgerOperation[] },
+): recorded is BuyOperation | SellOperation {
+  if (recorded.type !== 'buy' && recorded.type !== 'sell') return false;
+  if (recorded.type !== request.side || recorded.ticker !== request.ticker) return false;
+
+  if (request.shares !== undefined) {
+    return roundShares(request.shares) === recorded.shares;
+  }
+  if (request.side === 'sell') {
+    return sharesHeldBeforeOrder(context.operations, recorded) === recorded.shares;
+  }
+  if (request.budget === undefined) return false;
+
+  // Con el propio importe como efectivo basta: el coste total de la orden nunca lo supera.
+  const requote = quoteBrokerBuy(
+    { ...createEmptyState(), cash: request.budget },
+    {
+      brokerId: context.brokerId,
+      ticker: recorded.ticker,
+      price: recorded.price,
+      budget: request.budget,
+    },
+    { isKnownTicker: () => true },
+  );
+  return requote.ok && requote.quote.shares === recorded.shares;
 }

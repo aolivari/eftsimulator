@@ -906,7 +906,7 @@ function LiveChallengesListView({
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
                         <span className="inline-flex items-center gap-1.5 font-medium text-slate-900">
                           <Clock className="w-3.5 h-3.5 text-slate-600 shrink-0" aria-hidden="true" />
-                          <span className="num">
+                          <span className={activeAttempt.hasEnded ? undefined : 'num'}>
                             {formatRemainingText(
                               activeAttempt.daysRemaining,
                               activeAttempt.remainingMs,
@@ -1188,6 +1188,9 @@ function LiveChallengeActiveView({
   const heldShares = selectedEtf ? (positionByTicker.get(selectedEtf.ticker)?.shares ?? 0) : 0;
 
   const preview: SandboxOrderPreview | null = useMemo(() => {
+    if (!snapshot.canTrade) {
+      return { ok: false, reason: 'El plazo del reto ha terminado y ya no admite órdenes.' };
+    }
     if (!selectedEtf || !selectedQuote) return null;
 
     if (side === 'buy') {
@@ -1288,6 +1291,7 @@ function LiveChallengeActiveView({
     rawAmount,
     sellAll,
     heldShares,
+    snapshot.canTrade,
     snapshot.state,
     snapshot.portfolio.brokerId,
   ]);
@@ -1567,13 +1571,15 @@ function LiveChallengeActiveView({
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span>Tiempo hasta el cierre</span>
-              <span className="num font-medium text-slate-900">
-                {formatRemainingText(
-                  snapshot.daysRemaining,
-                  snapshot.remainingMs,
-                  snapshot.hasEnded,
-                )}{' '}
-                ({formatPercent(progressPct, 0)} %)
+              <span className="font-medium text-slate-900">
+                <span className={snapshot.hasEnded ? undefined : 'num'}>
+                  {formatRemainingText(
+                    snapshot.daysRemaining,
+                    snapshot.remainingMs,
+                    snapshot.hasEnded,
+                  )}
+                </span>{' '}
+                <span className="num">({formatPercent(progressPct, 0)} %)</span>
               </span>
             </div>
             <div
@@ -1602,6 +1608,40 @@ function LiveChallengeActiveView({
           )}
         </div>
       </ViewTemplate.Section>
+
+      {/* Plazo terminado sin precios suficientes: el servidor no puntúa hasta tenerlos todos */}
+      {snapshot.hasEnded && (
+        <div
+          id="campana-live-pending-evaluation"
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+            <p className="leading-relaxed">
+              <strong className="font-semibold">Evaluación pendiente: </strong>
+              el plazo terminó el{' '}
+              <span className="num">{formatDateTimeEs(snapshot.endsAt)}</span>, pero la fuente de
+              precios no ha dado todos los cierres y no se ha fijado ninguna puntuación. Se
+              calculará con los cierres hasta esa fecha, no con los precios de hoy que ves aquí.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="shrink-0"
+            onClick={() => void handleReload()}
+            disabled={reloading || submittingOrder || abandoning}
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            Reintentar evaluación
+          </Button>
+        </div>
+      )}
 
       {/* 2. Única tarjeta negra de la pantalla */}
       <section

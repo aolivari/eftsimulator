@@ -3306,6 +3306,7 @@ function sbx11_createTestStore() {
       }
 
       const staged: sbx11_SandboxOperationRow[] = [];
+      const ledger = [...currentOps];
       const inserted: Array<{ id: string; idempotencyKey: string }> = [];
       const duplicates: string[] = [];
 
@@ -3339,7 +3340,7 @@ function sbx11_createTestStore() {
         };
 
         const mapped = sbx11_mappersMod.mapOperationRow(row);
-        const applied = sbx11_ledgerMod.applyOperation(derived.state, mapped);
+        const applied = sbx11_ledgerMod.appendOperation(ledger, mapped);
         if (!applied.ok) {
           return {
             ok: false,
@@ -3349,6 +3350,7 @@ function sbx11_createTestStore() {
           };
         }
         derived = { ok: true, state: applied.state };
+        ledger.push(mapped);
         staged.push(row);
         inserted.push({ id: newId, idempotencyKey: payload.idempotencyKey });
       }
@@ -4300,11 +4302,21 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     sbx21_assert.equal((start1Dup.body as sbx21_CampaignStartResponseBody).created, false);
     sbx21_assert.equal((start1Dup.body as sbx21_CampaignStartResponseBody).portfolio.id, start1Body.portfolio.id);
 
-    // Iniciar otra partida archiva la anterior
+    // Iniciar otra partida exige confirmar que se archiva la anterior
+    const unconfirmed = await sbx21_callApi(store, 'POST', 'tok-lucia', {
+      action: 'campaign_start',
+      levelId: 'nivel_1',
+      creationKey: 'run-2008-2',
+    });
+    sbx21_assert.equal(unconfirmed.status, 409);
+    sbx21_assert.equal((unconfirmed.body as { code: string }).code, 'active_portfolio_exists');
+    sbx21_assert.equal(portfolios.get(start1Body.portfolio.id)?.status, 'active');
+
     const start2 = await sbx21_callApi(store, 'POST', 'tok-lucia', {
       action: 'campaign_start',
       levelId: 'nivel_1',
       creationKey: 'run-2008-2',
+      confirmArchive: true,
     });
     sbx21_assert.equal(start2.status, 201);
     const start2Body = start2.body as sbx21_CampaignStartResponseBody;
@@ -4640,17 +4652,25 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
       budget: 10_000,
       idempotencyKey: 'eq-2011-m1',
     });
-    for (let step = 0; step < 8; step++) {
-      await sbx21_callApi(store, 'POST', 'tok-nora', {
-        action: 'campaign_advance',
-        portfolioId: pf2Id,
-        months: 3,
-      });
-    }
+    await sbx28_advanceTo(
+      store,
+      'tok-nora',
+      pf2Id,
+      (start2.body as sbx21_CampaignStartResponseBody).totalMonths,
+    );
+    // En el último mes, avanzar se rechaza: solo `finish: true` cierra la partida.
+    const pastEnd = await sbx21_callApi(store, 'POST', 'tok-nora', {
+      action: 'campaign_advance',
+      portfolioId: pf2Id,
+      months: 1,
+    });
+    sbx21_assert.equal(pastEnd.status, 400);
+    sbx21_assert.equal((pastEnd.body as { code: string }).code, 'invalid_advance');
+
     const fin2 = await sbx21_callApi(store, 'POST', 'tok-nora', {
       action: 'campaign_advance',
       portfolioId: pf2Id,
-      months: 1, // intentar avanzar ya en totalMonths también cierra la partida
+      finish: true,
     });
     sbx21_assert.equal(fin2.status, 200);
     const fin2Body = fin2.body as sbx21_CampaignAdvanceResponseBody;
@@ -4667,13 +4687,12 @@ sbx21_describe('SBX-21 · API de la máquina del tiempo', () => {
     });
     sbx21_assert.equal(start3.status, 201);
     const pf3Id = (start3.body as sbx21_CampaignStartResponseBody).portfolio.id;
-    for (let step = 0; step < 20; step++) {
-      await sbx21_callApi(store, 'POST', 'tok-nora', {
-        action: 'campaign_advance',
-        portfolioId: pf3Id,
-        months: 3,
-      });
-    }
+    await sbx28_advanceTo(
+      store,
+      'tok-nora',
+      pf3Id,
+      (start3.body as sbx21_CampaignStartResponseBody).totalMonths,
+    );
     const fin3 = await sbx21_callApi(store, 'POST', 'tok-nora', {
       action: 'campaign_advance',
       portfolioId: pf3Id,
@@ -6327,8 +6346,61 @@ sbx25_describe('SBX-25 · Retos en vivo: definición y evaluación', () => {
 
 // ─── SBX-29 · Guardrail de cumplimiento legal, educativo y visual ──────────────
 
+/**
+ * Expresiones que ninguna pantalla puede usar. `allowed` es la lista blanca: frases exactas que
+ * enuncian una regla del juego o niegan la promesa. Una frase nueva se añade tras revisarla a mano.
+ */
+const sbx29_PROHIBITED: Array<{ label: string; regex: RegExp; allowed?: string[] }> = [
+  { label: 'trading real', regex: /trading real/i },
+  { label: 'te conviene', regex: /te conviene/i },
+  { label: 'debes', regex: /\bdebes\b/i, allowed: ['debes mantener al menos 3 clases de activo'] },
+  { label: 'deberías', regex: /deber[ií]as/i },
+  { label: 'debiste', regex: /\bdebiste\b/i },
+  { label: 'mejor opción', regex: /mejor opci[oó]n/i },
+  { label: 'mejor que', regex: /\bmejor que\b/i },
+  { label: 'acierto', regex: /\bacierto\b/i },
+  {
+    label: 'garantiza',
+    regex: /\bgarantiza(?:n|mos|d[oa]s?)?\b/i,
+    allowed: ['no garantizan resultados futuros', 'no está garantizado'],
+  },
+  { label: 'asesoramiento personalizado', regex: /asesoramiento personalizado/i },
+  { label: 'emoji pictográfico', regex: /\p{Extended_Pictographic}/u },
+];
+
+/** Etiquetas de las expresiones prohibidas que contiene un texto, aunque estén partidas en dos líneas. */
+function sbx29_findProhibited(text: string): string[] {
+  const flat = text.replace(/\s+/g, ' ');
+  return sbx29_PROHIBITED.filter(({ regex, allowed = [] }) =>
+    regex.test(allowed.reduce((rest, phrase) => rest.replaceAll(phrase, ' '), flat)),
+  ).map(({ label }) => label);
+}
+
 describe('SBX-29 · Cumplimiento legal, educativo y visual', () => {
-  it('no contiene expresiones prohibidas ni emojis en sandbox, campaña y catálogo', async () => {
+  it('el escaneo detecta consejos y promesas, y admite las reglas del juego', () => {
+    const forbidden: Array<[string, string]> = [
+      ['Te conviene esperar a que baje', 'te conviene'],
+      ['<p>\n          Con esta cartera te\n          conviene esperar\n        </p>', 'te conviene'],
+      ['Debes comprar más bonos', 'debes'],
+      ['Debes mantener al menos 3 clases de activo y debes vender el oro', 'debes'],
+      ['Deberías vender ya', 'deberías'],
+      ['VWCE es mejor que IWDA', 'mejor que'],
+      ['Garantiza un 7 % anual', 'garantiza'],
+      ['Con rentabilidad garantizada', 'garantiza'],
+    ];
+    for (const [text, label] of forbidden) {
+      assert.ok(sbx29_findProhibited(text).includes(label), `Debería detectar «${label}» en: ${text}`);
+    }
+    for (const text of [
+      'Al cierre debes mantener al menos 3 clases de activo distintas en cartera',
+      'Las rentabilidades pasadas no garantizan resultados futuros.',
+      'Su precio apenas fluctúa, aunque no está garantizado.',
+    ]) {
+      assert.deepEqual(sbx29_findProhibited(text), [], text);
+    }
+  });
+
+  it('no contiene expresiones prohibidas ni emojis en ninguna pantalla, la campaña ni el catálogo', async () => {
     const sbx29_fs = await import('node:fs');
     const sbx29_path = await import('node:path');
     const sbx29_url = await import('node:url');
@@ -6350,8 +6422,8 @@ describe('SBX-29 · Cumplimiento legal, educativo y visual', () => {
     };
 
     const sbx29_files = [
-      'src/features/sandbox',
-      'src/features/campana',
+      'src/features',
+      'api/_campaign',
       'src/data/sandboxCatalog.ts',
       'src/shared/ui/organisms/SandboxOrderTicket.tsx',
       'src/app/ETFSimulator.tsx',
@@ -6361,27 +6433,12 @@ describe('SBX-29 · Cumplimiento legal, educativo y visual', () => {
 
     sbx29_assert.ok(sbx29_files.length > 0);
 
-    const sbx29_prohibitedPatterns: Array<{ label: string; regex: RegExp }> = [
-      { label: 'trading real', regex: /trading real/i },
-      { label: 'te conviene', regex: /te conviene/i },
-      { label: 'rentabilidad garantizada', regex: /rentabilidad garantizada/i },
-      { label: 'asesoramiento personalizado', regex: /asesoramiento personalizado/i },
-      { label: 'deberías', regex: /deber[ií]as/i },
-      { label: 'mejor opción', regex: /mejor opci[oó]n/i },
-      { label: 'debiste', regex: /\bdebiste\b/i },
-      { label: 'acierto', regex: /\bacierto\b/i },
-      { label: 'emoji pictográfico', regex: /\p{Extended_Pictographic}/u },
-    ];
-
     for (const sbx29_file of sbx29_files) {
-      const sbx29_content = sbx29_fs.readFileSync(sbx29_file, 'utf8');
-      for (const sbx29_rule of sbx29_prohibitedPatterns) {
-        sbx29_assert.equal(
-          sbx29_rule.regex.test(sbx29_content),
-          false,
-          `Expresión prohibida (${sbx29_rule.label}) encontrada en ${sbx29_path.relative(sbx29_root, sbx29_file)}`,
-        );
-      }
+      sbx29_assert.deepEqual(
+        sbx29_findProhibited(sbx29_fs.readFileSync(sbx29_file, 'utf8')),
+        [],
+        `Expresión prohibida en ${sbx29_path.relative(sbx29_root, sbx29_file)}`,
+      );
     }
 
     const sbx29_createForm = sbx29_fs.readFileSync(
@@ -7120,5 +7177,591 @@ describe('límite de tamaño del cuerpo de /api/sandbox', () => {
       body: { action: 'state' },
     } as never);
     assert.equal(res.ok, true);
+  });
+});
+
+// ─── Correcciones del QA de diciembre de 2026 ────────────────────────────────
+
+const { isSameManualOrder: qa_isSameManualOrder } = await import('../../src/engine/sandbox/orders.ts');
+
+/** Permite apagar y encender el histórico y los eventos corporativos del proveedor. */
+function qa_withProviderSwitch(deps: sbx25_SandboxServiceDeps) {
+  const down = { history: false, events: false };
+  const { history, events } = deps;
+  const wrapped: sbx25_SandboxServiceDeps = {
+    ...deps,
+    history: {
+      async getDailyCloses(ticker, window) {
+        if (down.history) {
+          return { ok: false, code: 'history_unavailable', reason: `Sin histórico de ${ticker}.` };
+        }
+        return history!.getDailyCloses(ticker, window);
+      },
+    },
+    events: {
+      async getCorporateEvents(ticker, window) {
+        if (down.events) {
+          return { ok: false, code: 'events_unavailable', reason: `Sin eventos de ${ticker}.` };
+        }
+        return events!.getCorporateEvents(ticker, window);
+      },
+    },
+  };
+  return { deps: wrapped, down };
+}
+
+/** Hace fallar la próxima escritura del libro, con rechazo o con excepción, y deja pasar las demás. */
+function qa_withFailingAppend(store: sbx21_SandboxStore) {
+  const next: { failure: 'reject' | 'throw' | null } = { failure: null };
+  const wrapped: sbx21_SandboxStore = {
+    ...store,
+    async appendOperations(input) {
+      const { failure } = next;
+      next.failure = null;
+      if (failure === 'throw') throw new Error('Base de datos caída.');
+      if (failure === 'reject') {
+        return { ok: false, code: 'invalid_operation', reason: 'Base de datos caída.', idempotencyKey: null };
+      }
+      return store.appendOperations(input);
+    },
+  };
+  return { store: wrapped, next };
+}
+
+describe('QA de diciembre de 2026 · Reto en vivo sin precios al cerrar', () => {
+  const START = '2026-03-02T10:00:00.000Z';
+  const AFTER_END = '2026-04-03T10:00:00.000Z';
+
+  // VWRL cae un 30 % a mitad del reto y se recupera: con precios hay 1 estrella (rompe el límite de
+  // caída); valorado a coste, sin precios, parecería que nunca cayó.
+  const closes = (ticker: string) => [
+    { date: '2026-03-02T00:00:00.000Z', price: 100 },
+    { date: '2026-03-10T00:00:00.000Z', price: ticker === 'VWRL' ? 70 : 98 },
+    { date: '2026-03-20T00:00:00.000Z', price: 101 },
+    { date: '2026-03-31T00:00:00.000Z', price: 102 },
+  ];
+
+  async function startWithPosition() {
+    const h = sbx28_createLiveHarness({
+      initialNowIso: START,
+      pricesByTicker: { VWRL: 100, VWCE: 100 },
+      dailyClosesByTicker: { VWRL: closes('VWRL'), VWCE: closes('VWCE') },
+      dividendsByTicker: {
+        VWRL: [{ ticker: 'VWRL', exDate: '2026-03-16T00:00:00.000Z', amountPerShare: 0.5 }],
+      },
+    });
+    const { deps, down } = qa_withProviderSwitch(h.deps);
+    const start = await sbx28_post(deps, 'tok-u1', {
+      action: 'live_start',
+      challengeId: 'live_1m',
+      creationKey: 'qa-live',
+    });
+    const portfolioId = (start.body as sbx25_LiveStartBody).portfolio.id;
+    const buy = await sbx28_post(deps, 'tok-u1', {
+      action: 'live_buy',
+      portfolioId,
+      ticker: 'VWRL',
+      budget: 9_000,
+      idempotencyKey: 'qa-live-buy',
+    });
+    assert.equal(buy.status, 200);
+    h.setNow(AFTER_END);
+    const open = () => sbx28_post(deps, 'tok-u1', { action: 'live_state', portfolioId });
+    return { h, deps, down, portfolioId, open };
+  }
+
+  function assertPending(res: Sbx28Res, h: Awaited<ReturnType<typeof startWithPosition>>['h'], id: string) {
+    assert.equal(res.status, 200);
+    const body = res.body as sbx25_LiveStateBody;
+    assert.equal(body.portfolio.status, 'active');
+    assert.equal(body.hasEnded, true);
+    assert.equal(body.canTrade, false);
+    assert.equal(body.justFinished, false);
+    assert.equal(body.result, null);
+    const saved = h.portfolios.get(id)!.portfolio;
+    assert.equal(saved.status, 'active');
+    assert.equal(saved.stars ?? null, null);
+    assert.equal(saved.scoreSummary ?? null, null);
+  }
+
+  it('sin histórico no fija estrellas; cuando vuelve, puntúa igual que si no hubiera fallado', async () => {
+    const control = await startWithPosition();
+    const controlBody = (await control.open()).body as sbx25_LiveStateBody;
+    assert.equal(controlBody.portfolio.status, 'finished');
+    assert.equal(controlBody.result!.score.stars, 1);
+
+    const { h, down, portfolioId, open } = await startWithPosition();
+    down.history = true;
+    assertPending(await open(), h, portfolioId);
+    assertPending(await open(), h, portfolioId);
+
+    down.history = false;
+    const recovered = await open();
+    const body = recovered.body as sbx25_LiveStateBody;
+    assert.equal(body.justFinished, true);
+    assert.equal(body.portfolio.status, 'finished');
+    assert.equal(body.result!.hasMissingPrices, false);
+    assert.deepEqual(body.result!.score, controlBody.result!.score);
+    assert.deepEqual(body.result!.userMetrics, controlBody.result!.userMetrics);
+    assert.equal(h.portfolios.get(portfolioId)!.portfolio.stars, 1);
+  });
+
+  it('una respuesta correcta pero sin cierres también deja la evaluación pendiente', async () => {
+    const { h, deps, portfolioId } = await startWithPosition();
+    const emptyHistory: sbx25_SandboxServiceDeps = {
+      ...deps,
+      history: {
+        async getDailyCloses(ticker) {
+          return { ok: true, ticker, yahooSymbol: `${ticker}.DE`, currency: 'EUR', closes: [] };
+        },
+      },
+    };
+    assertPending(
+      await sbx28_post(emptyHistory, 'tok-u1', { action: 'live_state', portfolioId }),
+      h,
+      portfolioId,
+    );
+  });
+
+  it('sin eventos corporativos no registra un devengo a medias y el dividendo entra una vez al reintentar', async () => {
+    const { h, down, portfolioId, open } = await startWithPosition();
+    down.events = true;
+    const pending = await open();
+    assertPending(pending, h, portfolioId);
+    const pendingOps = (pending.body as sbx25_LiveStateBody).operations;
+    assert.deepEqual(pendingOps.map((op) => op.type), ['deposit', 'buy']);
+
+    down.events = false;
+    await open();
+    const finalOps = ((await open()).body as sbx25_LiveStateBody).operations;
+    assert.equal(finalOps.filter((op) => op.type === 'dividend').length, 1);
+  });
+
+  it('con la evaluación pendiente rechaza órdenes, y se puede abandonar para empezar otro igual', async () => {
+    const { h, deps, down, portfolioId } = await startWithPosition();
+    down.history = true;
+    const late = await sbx28_post(deps, 'tok-u1', {
+      action: 'live_sell',
+      portfolioId,
+      ticker: 'VWRL',
+      sellAll: true,
+      idempotencyKey: 'qa-live-late',
+    });
+    assert.equal(late.status, 409);
+    assert.equal(sbx28_code(late), 'challenge_finished');
+    assert.match((late.body as { reason: string }).reason, /pendiente/);
+
+    const abandoned = await sbx28_post(deps, 'tok-u1', { action: 'live_abandon', portfolioId });
+    assert.equal(abandoned.status, 200);
+    assert.equal(h.portfolios.get(portfolioId)!.portfolio.status, 'archived');
+    const again = await sbx28_post(deps, 'tok-u1', {
+      action: 'live_start',
+      challengeId: 'live_1m',
+      creationKey: 'qa-live-2',
+    });
+    assert.equal(again.status, 201);
+  });
+
+  it('con precios disponibles, un reto vencido no se puede abandonar: se cierra y puntúa', async () => {
+    const { h, deps, portfolioId } = await startWithPosition();
+    const res = await sbx28_post(deps, 'tok-u1', { action: 'live_abandon', portfolioId });
+    assert.equal(res.status, 409);
+    assert.equal(sbx28_code(res), 'challenge_finished');
+    assert.equal(h.portfolios.get(portfolioId)!.portfolio.status, 'finished');
+  });
+});
+
+describe('QA de diciembre de 2026 · Avance de campaña con fallo al escribir', () => {
+  async function startGame(brokerId: string) {
+    const base = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+    const { store, next } = qa_withFailingAppend(base.store);
+    const call = (method: 'GET' | 'POST', params: Record<string, unknown>) =>
+      sbx21_callApi(store, method, 'tok-a', params);
+    const start = await call('POST', {
+      action: 'campaign_start',
+      levelId: 'nivel_1',
+      brokerId,
+      creationKey: 'qa-cmp',
+    });
+    const portfolioId = (start.body as sbx21_CampaignStartResponseBody).portfolio.id;
+    const read = async () =>
+      (await call('GET', { action: 'campaign_state', portfolioId })).body as sbx21_CampaignStateSnapshot;
+    return { ...base, call, next, portfolioId, read };
+  }
+
+  for (const failure of ['reject', 'throw'] as const) {
+    it(`la siguiente lectura completa aportaciones y custodia una sola vez (${failure})`, async () => {
+      const play = async (fail: boolean) => {
+        const game = await startGame('traditional_bank');
+        await game.call('POST', {
+          action: 'campaign_buy',
+          portfolioId: game.portfolioId,
+          ticker: 'CMP_GLOBAL_EQUITY',
+          budget: 5_000,
+          idempotencyKey: 'qa-cmp-buy',
+        });
+        if (fail) game.next.failure = failure;
+        const advance = await game.call('POST', {
+          action: 'campaign_advance',
+          portfolioId: game.portfolioId,
+          months: 3,
+        });
+        return { game, advance };
+      };
+
+      const control = await play(false);
+      assert.equal(control.advance.status, 200);
+      const expected = await control.game.read();
+
+      const broken = await play(true);
+      assert.ok(broken.advance.status >= 400);
+      const saved = broken.game.portfolios.get(broken.game.portfolioId)!;
+      assert.equal(saved.simulated_month, 4, 'el mes ya quedó reservado');
+      assert.equal(broken.game.operations.filter((op) => op.type === 'deposit').length, 1);
+
+      const repaired = await broken.game.read();
+      assert.equal(repaired.simulatedMonth, 4);
+      assert.equal(repaired.state.cash, expected.state.cash);
+      assert.equal(repaired.state.totalDeposited, 10_900);
+      assert.deepEqual(
+        repaired.operations.map((op) => op.idempotencyKey),
+        expected.operations.map((op) => op.idempotencyKey),
+      );
+      assert.ok(repaired.operations.some((op) => op.idempotencyKey === 'custody:2000-Q1'));
+
+      const again = await broken.game.read();
+      assert.equal(again.operations.length, repaired.operations.length);
+    });
+  }
+
+  it('una orden enviada sin leer antes ya cuenta con la aportación del mes', async () => {
+    const game = await startGame('myinvestor');
+    const order = (budget: number, key: string) =>
+      game.call('POST', {
+        action: 'campaign_buy',
+        portfolioId: game.portfolioId,
+        ticker: 'CMP_GLOBAL_EQUITY',
+        budget,
+        idempotencyKey: key,
+      });
+    assert.equal((await order(10_000, 'qa-all-in')).status, 200);
+    game.next.failure = 'reject';
+    await game.call('POST', { action: 'campaign_advance', portfolioId: game.portfolioId, months: 1 });
+
+    const res = await order(250, 'qa-after-failure');
+    assert.equal(res.status, 200);
+    const { state } = res.body as sbx21_CampaignOrderResponseBody;
+    assert.equal(state.totalDeposited, 10_300);
+  });
+});
+
+describe('QA de diciembre de 2026 · Misma clave, distinta orden', () => {
+  const countOrders = (operations: LedgerOperation[]) =>
+    operations.filter((op) => op.type === 'buy' || op.type === 'sell').length;
+
+  function assertRetry(res: Sbx28Res) {
+    assert.equal(res.status, 200);
+    assert.equal((res.body as { duplicate: boolean }).duplicate, true);
+  }
+
+  function assertConflict(res: Sbx28Res) {
+    assert.equal(res.status, 409);
+    assert.equal(sbx28_code(res), 'duplicate');
+  }
+
+  it('compara la cantidad pedida aunque el libro solo guarde participaciones', () => {
+    const initialDeposit = deposit(10_000);
+    const recordedBuy = buy('VWCE', 9.9876, 100, 1.2);
+    const recordedSell = sell('VWCE', 9.9876, 110, 1.32);
+    const operations: LedgerOperation[] = [initialDeposit, recordedBuy, recordedSell];
+    const context = { brokerId: 'myinvestor', operations };
+    const same = (recorded: LedgerOperation, request: Parameters<typeof qa_isSameManualOrder>[1]) =>
+      qa_isSameManualOrder(recorded, request, context);
+
+    const requoted = sbx28_quoteBrokerBuy(derive([deposit(10_000)]), {
+      brokerId: 'myinvestor',
+      ticker: 'VWCE',
+      price: 100,
+      budget: 1_000,
+    });
+    assert.ok(requoted.ok);
+    const byBudget = buy('VWCE', requoted.quote.shares, 100, requoted.quote.fee);
+
+    assert.equal(same(byBudget, { side: 'buy', ticker: 'VWCE', budget: 1_000 }), true);
+    assert.equal(same(byBudget, { side: 'buy', ticker: 'VWCE', budget: 1_001 }), false);
+    assert.equal(same(recordedBuy, { side: 'buy', ticker: 'VWCE', shares: 9.9876 }), true);
+    assert.equal(same(recordedBuy, { side: 'buy', ticker: 'VWCE', shares: 9.9875 }), false);
+    assert.equal(same(recordedBuy, { side: 'buy', ticker: 'IWDA', shares: 9.9876 }), false);
+    assert.equal(same(recordedBuy, { side: 'sell', ticker: 'VWCE', shares: 9.9876 }), false);
+    assert.equal(same(recordedSell, { side: 'sell', ticker: 'VWCE' }), true);
+    assert.equal(same(initialDeposit, { side: 'buy', ticker: 'VWCE', shares: 1 }), false);
+  });
+
+  it('sandbox: el reintento devuelve la orden original aunque cambie el precio; otra cantidad da 409', async () => {
+    const h = sbx28_createLiveHarness({
+      initialNowIso: '2026-03-02T10:00:00.000Z',
+      pricesByTicker: { VWCE: 100 },
+      dailyClosesByTicker: {},
+    });
+    await sbx28_post(h.deps, 'tok-u1', {
+      action: 'create',
+      brokerId: 'myinvestor',
+      initialCapital: 10_000,
+      monthlyContribution: 0,
+      creationKey: 'qa-idem',
+    });
+    const send = (body: Record<string, unknown>) => sbx28_post(h.deps, 'tok-u1', { ticker: 'VWCE', ...body });
+    const orders = async () =>
+      countOrders(((await send({ action: 'state' })).body as { operations: LedgerOperation[] }).operations);
+
+    const first = await send({ action: 'buy', budget: 1_000, idempotencyKey: 'qa-b' });
+    assert.equal(first.status, 200);
+    h.setQuotePrice('VWCE', 120);
+    assertRetry(await send({ action: 'buy', budget: 1_000, idempotencyKey: 'qa-b' }));
+    assertConflict(await send({ action: 'buy', budget: 2_000, idempotencyKey: 'qa-b' }));
+    assertConflict(await send({ action: 'buy', shares: 1, idempotencyKey: 'qa-b' }));
+    assert.equal(await orders(), 1);
+
+    assert.equal((await send({ action: 'sell', shares: 2, idempotencyKey: 'qa-s' })).status, 200);
+    assertRetry(await send({ action: 'sell', shares: 2, idempotencyKey: 'qa-s' }));
+    assertConflict(await send({ action: 'sell', sellAll: true, idempotencyKey: 'qa-s' }));
+
+    assert.equal((await send({ action: 'sell', sellAll: true, idempotencyKey: 'qa-all' })).status, 200);
+    assertRetry(await send({ action: 'sell', sellAll: true, idempotencyKey: 'qa-all' }));
+    assertConflict(await send({ action: 'sell', shares: 1, idempotencyKey: 'qa-all' }));
+    assert.equal(await orders(), 3);
+  });
+
+  it('sandbox: dos órdenes simultáneas con la misma clave y distinto importe dejan una y rechazan la otra', async () => {
+    const h = sbx28_createLiveHarness({
+      initialNowIso: '2026-03-02T10:00:00.000Z',
+      pricesByTicker: { VWCE: 100 },
+      dailyClosesByTicker: {},
+    });
+    await sbx28_post(h.deps, 'tok-u1', {
+      action: 'create',
+      brokerId: 'myinvestor',
+      initialCapital: 10_000,
+      monthlyContribution: 0,
+      creationKey: 'qa-idem-race',
+    });
+    const order = (budget: number) =>
+      sbx28_post(h.deps, 'tok-u1', { action: 'buy', ticker: 'VWCE', budget, idempotencyKey: 'qa-race' });
+    const results = await Promise.all([order(1_000), order(2_000)]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+    const state = await sbx28_post(h.deps, 'tok-u1', { action: 'state' });
+    assert.equal(countOrders((state.body as { operations: LedgerOperation[] }).operations), 1);
+  });
+
+  it('campaña: el reintento sirve aunque la partida haya avanzado; otra cantidad da 409', async () => {
+    const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+    const portfolioId = await sbx28_startCampaign(store, 'tok-a', 'qa-idem-cmp');
+    const order = (extra: Record<string, unknown>) =>
+      sbx21_callApi(store, 'POST', 'tok-a', {
+        action: 'campaign_buy',
+        portfolioId,
+        ticker: 'CMP_GLOBAL_EQUITY',
+        idempotencyKey: 'qa-c',
+        ...extra,
+      });
+    assert.equal((await order({ budget: 1_000 })).status, 200);
+    await sbx28_advanceTo(store, 'tok-a', portfolioId, 2);
+    assertRetry(await order({ budget: 1_000 }));
+    assertConflict(await order({ budget: 1_500 }));
+    const state = await sbx21_callApi(store, 'GET', 'tok-a', { action: 'campaign_state', portfolioId });
+    assert.equal(countOrders((state.body as sbx21_CampaignStateSnapshot).operations), 1);
+  });
+
+  it('retos en vivo: misma clave y otra cantidad da 409 sin operar', async () => {
+    const h = sbx28_createLiveHarness({
+      initialNowIso: '2026-03-02T10:00:00.000Z',
+      pricesByTicker: { VWCE: 100 },
+      dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+    });
+    const start = await sbx28_post(h.deps, 'tok-u1', {
+      action: 'live_start',
+      challengeId: 'live_1m',
+      creationKey: 'qa-idem-live',
+    });
+    const portfolioId = (start.body as sbx25_LiveStartBody).portfolio.id;
+    const order = (extra: Record<string, unknown>) =>
+      sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_buy',
+        portfolioId,
+        ticker: 'VWCE',
+        idempotencyKey: 'qa-l',
+        ...extra,
+      });
+    assert.equal((await order({ shares: 10 })).status, 200);
+    assertRetry(await order({ shares: 10 }));
+    assertConflict(await order({ shares: 11 }));
+    const state = await sbx28_post(h.deps, 'tok-u1', { action: 'live_state', portfolioId });
+    assert.equal(countOrders((state.body as sbx25_LiveStateBody).operations), 1);
+  });
+});
+
+describe('QA de diciembre de 2026 · Reglas de campaña en el servidor', () => {
+  it('rechaza avanzar 3 meses cuando quedan 2 y no mueve la partida', async () => {
+    const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+    const portfolioId = await sbx28_startCampaign(store, 'tok-a', 'qa-adv');
+    const { totalMonths } = await sbx28_advanceTo(store, 'tok-a', portfolioId, 1);
+    await sbx28_advanceTo(store, 'tok-a', portfolioId, totalMonths - 2);
+    const advance = (months: number) =>
+      sbx21_callApi(store, 'POST', 'tok-a', { action: 'campaign_advance', portfolioId, months });
+
+    const rejected = await advance(3);
+    assert.equal(rejected.status, 400);
+    assert.equal(sbx28_code(rejected), 'invalid_advance');
+    const state = await sbx21_callApi(store, 'GET', 'tok-a', { action: 'campaign_state', portfolioId });
+    assert.equal((state.body as sbx21_CampaignStateSnapshot).simulatedMonth, totalMonths - 2);
+
+    assert.equal((await advance(1)).status, 200);
+    assert.equal((await advance(1)).status, 200);
+  });
+
+  it('solo confirmArchive: true archiva la partida en curso', async () => {
+    const { store, portfolios } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+    const portfolioId = await sbx28_startCampaign(store, 'tok-a', 'qa-arch-1');
+    const startOther = (confirmArchive: unknown) =>
+      sbx21_callApi(store, 'POST', 'tok-a', {
+        action: 'campaign_start',
+        levelId: 'nivel_1',
+        creationKey: 'qa-arch-2',
+        confirmArchive,
+      });
+    for (const value of [undefined, false, 'true', 1]) {
+      const res = await startOther(value);
+      assert.equal(res.status, 409);
+      assert.equal(sbx28_code(res), 'active_portfolio_exists');
+      assert.equal(portfolios.get(portfolioId)!.status, 'active');
+    }
+    assert.equal((await startOther(true)).status, 201);
+    assert.equal(portfolios.get(portfolioId)!.status, 'archived');
+  });
+
+  it('una creationKey ya usada con otro bróker da 409 en la campaña y en los retos en vivo', async () => {
+    const { store } = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+    const startLevel = (brokerId: string) =>
+      sbx21_callApi(store, 'POST', 'tok-a', {
+        action: 'campaign_start',
+        levelId: 'nivel_1',
+        brokerId,
+        creationKey: 'qa-broker',
+      });
+    const h = sbx28_createLiveHarness({
+      initialNowIso: '2026-03-02T10:00:00.000Z',
+      pricesByTicker: { VWCE: 100 },
+      dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+    });
+    const startChallenge = (brokerId: string) =>
+      sbx28_post(h.deps, 'tok-u1', {
+        action: 'live_start',
+        challengeId: 'live_1m',
+        brokerId,
+        creationKey: 'qa-broker',
+      });
+
+    for (const start of [startLevel, startChallenge]) {
+      assert.equal((await start('myinvestor')).status, 201);
+      const same = await start('myinvestor');
+      assert.equal(same.status, 200);
+      assert.equal((same.body as { created: boolean }).created, false);
+      const other = await start('traderepublic');
+      assert.equal(other.status, 409);
+      assert.equal(sbx28_code(other), 'duplicate');
+    }
+  });
+});
+
+describe('QA de diciembre de 2026 · Dividendo publicado después de vender', () => {
+  const EX = '2026-06-10T07:00:00.000Z';
+
+  it('el libro lo admite solo si se tenían participaciones antes de la fecha ex', () => {
+    const base = [at(deposit(5000), '2026-05-01T09:00:00.000Z')];
+    const late: DividendOperation = { ...dividend('VWRL', 5), executedAt: EX, exDate: EX };
+    const roundTrip = (buyAt: string, sellAt: string): LedgerOperation[] => [
+      ...base,
+      at(buy('VWRL', 10, 100), buyAt),
+      at(sell('VWRL', 10, 100), sellAt),
+    ];
+
+    const soldAfterEx = roundTrip('2026-05-02T09:00:00.000Z', '2026-06-11T09:00:00.000Z');
+    const paid = appendOperation(soldAfterEx, late);
+    assert.ok(paid.ok);
+    if (paid.ok) {
+      assert.deepEqual(paid.state.positions, []);
+      assert.equal(paid.state.totalDividendsNet, 4.05);
+    }
+    assert.equal(derive([...soldAfterEx, late]).totalDividendsNet, 4.05);
+
+    const withoutRight = [
+      base,
+      roundTrip('2026-05-02T09:00:00.000Z', '2026-06-09T09:00:00.000Z'),
+      roundTrip('2026-06-10T09:00:00.000Z', '2026-06-11T09:00:00.000Z'),
+    ];
+    for (const ops of withoutRight) expectReject(appendOperation(ops, late), 'insufficient_shares');
+  });
+
+  it('se abona una vez al abrir; ni reabrir ni recomprar lo vuelven a cobrar', async () => {
+    const store = sbx11_createTestStore();
+    const vwrl = { meta: { currency: 'EUR', symbol: 'VWRL.AS' }, events: { dividends: [] } };
+    const charts: Record<string, sbx11_YahooChartLike> = { 'VWRL.AS': vwrl };
+    const { quoteProvider, eventsProvider } = sbx11_makeProviders({
+      quotes: {
+        'VWRL.AS': {
+          regularMarketPrice: 100,
+          currency: 'EUR',
+          regularMarketTime: '2026-05-05T10:00:00.000Z',
+          marketState: 'REGULAR',
+        },
+      },
+      charts,
+    });
+    const call = async (now: string, body: Record<string, unknown> | null) => {
+      const res = await sbx11_serviceMod.handleSandboxRequest(
+        {
+          method: body ? 'POST' : 'GET',
+          authorizationHeader: 'Bearer tok-ana',
+          query: body ? {} : { action: 'state' },
+          ...(body ? { body } : {}),
+        },
+        { store, quotes: quoteProvider, events: eventsProvider, now: () => now },
+      );
+      assert.ok(res.status === 200 || res.status === 201, JSON.stringify(res.body));
+      return res.body as Extract<sbx11_SandboxStateResponseBody, { portfolio: object }>;
+    };
+
+    await call('2026-05-04T10:00:00.000Z', {
+      action: 'create',
+      brokerId: 'myinvestor',
+      initialCapital: 5000,
+      monthlyContribution: 0,
+      creationKey: 'qa-div-tarde',
+    });
+    await call('2026-05-05T10:00:00.000Z', { action: 'buy', ticker: 'VWRL', shares: 10, idempotencyKey: 'qa-div-b1' });
+    // La fecha ex fue el día 10, pero el proveedor todavía no la ha publicado cuando vende todo el 11.
+    const sold = await call('2026-06-11T10:00:00.000Z', { action: 'sell', ticker: 'VWRL', idempotencyKey: 'qa-div-s1' });
+    assert.deepEqual(sold.state.positions, []);
+    assert.equal(sold.state.totalDividendsNet, 0);
+
+    charts['VWRL.AS'] = { ...vwrl, events: { dividends: [{ date: EX, amount: 0.5 }] } };
+    const opened = await call('2026-06-12T10:00:00.000Z', null);
+    assert.equal(opened.accrual.appliedCount, 1);
+    assert.deepEqual(opened.accrual.warnings, []);
+    assert.equal(opened.state.cash, roundEur(sold.state.cash + 4.05));
+    const credited = opened.operations.filter((op): op is DividendOperation => op.type === 'dividend');
+    assert.equal(credited.length, 1);
+    assert.equal(credited[0].amount, 5);
+    assert.equal(credited[0].netAmount, 4.05);
+    assert.equal(credited[0].executedAt, EX);
+
+    const reopened = await call('2026-06-13T10:00:00.000Z', null);
+    assert.equal(reopened.accrual.appliedCount, 0);
+    assert.equal(reopened.state.cash, opened.state.cash);
+
+    await call('2026-06-15T10:00:00.000Z', { action: 'buy', ticker: 'VWRL', shares: 5, idempotencyKey: 'qa-div-b2' });
+    const rebought = await call('2026-06-16T10:00:00.000Z', null);
+    assert.equal(rebought.accrual.appliedCount, 0);
+    assert.equal(rebought.state.totalDividendsNet, 4.05);
   });
 });

@@ -632,6 +632,8 @@ export function CampanaPlayPanel({
       );
     } catch (err: unknown) {
       setAdvanceError(getErrorMessage(err, 'No se pudo avanzar en la línea temporal del nivel.'));
+      // El servidor pudo mover el mes antes de fallar: sin recargar, otro clic saltaría un mes a ciegas.
+      await onReload();
     } finally {
       advancingRef.current = false;
       setAdvancingMode(null);

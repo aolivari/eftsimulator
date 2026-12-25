@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react';
+import { BROKER_CONFIGS } from '../../../data/brokers';
 import { Badge, Button, Tabs, ViewTemplate } from '../../../shared/ui';
 import {
   CAMPAIGN_HISTORY_LEVEL_IDS,
@@ -7,6 +8,7 @@ import {
   type CampaignLevelsResponseBody,
   type CampaignStateSnapshot,
 } from '../../../types';
+import { accountScopeKey, createRequestGuard } from '../../../shared/utils';
 import { useAuth } from '../../cuentas';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type {
@@ -14,6 +16,7 @@ import type {
   CampaignTabMode,
   CampaignViewScreen,
 } from '../types';
+import { CampanaArchiveModal } from './CampanaArchiveModal';
 import { CampanaGuestInvite } from './CampanaGuestInvite';
 import { CampanaLevelMap } from './CampanaLevelMap';
 import { CampanaLivePanel } from './CampanaLivePanel';
@@ -39,7 +42,13 @@ function getErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export function CampanaView({
+/** Se monta de cero al cambiar de cuenta, para que no quede a la vista ningún dato de la anterior. */
+export function CampanaView(props: CampanaViewProps) {
+  const auth = useAuth();
+  return <CampanaAccountView key={accountScopeKey(auth.user?.id)} {...props} />;
+}
+
+function CampanaAccountView({
   initialMode = 'history',
   onOpenAuth,
   onOpenCalculator,
@@ -52,8 +61,9 @@ export function CampanaView({
   const [screen, setScreen] = useState<CampaignViewScreen>('map');
 
   const [levelsData, setLevelsData] = useState<CampaignLevelsResponseBody | null>(null);
-  const [loadingLevels, setLoadingLevels] = useState(false);
+  const [loadingLevels, setLoadingLevels] = useState(auth.user !== null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [levelsGuard] = useState(createRequestGuard);
 
   const [selectedBrokerId, setSelectedBrokerId] = useState<string>(DEFAULT_BROKER_ID);
   const [activeSnapshot, setActiveSnapshot] = useState<CampaignStateSnapshot | null>(null);
@@ -61,6 +71,11 @@ export function CampanaView({
     Partial<Record<CampaignHistoryLevelId, CampaignStateSnapshot>>
   >({});
 
+  /** Partida nueva a la espera de confirmar que se archiva la que está en curso. */
+  const [pendingStart, setPendingStart] = useState<{
+    levelId: CampaignHistoryLevelId;
+    brokerId: string;
+  } | null>(null);
   const [startingLevelId, setStartingLevelId] = useState<string | null>(null);
   const [continuingPortfolioId, setContinuingPortfolioId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -112,85 +127,62 @@ export function CampanaView({
     };
   }, [activeSnapshot, levelsData]);
 
-  const loadLevels = useCallback(async () => {
-    if (!auth.enabled || !userId || !accessToken) {
-      setLevelsData(null);
-      setActiveSnapshot(null);
-      setFinishedSnapshotsByLevel({});
-      setScreen('map');
-      setLoadError(null);
-      setLoadingLevels(false);
-      return;
-    }
+  /** Devuelve el mapa cargado, o `null` si falló o si ya hay una carga más reciente. */
+  const fetchLevels = useCallback(async (): Promise<CampaignLevelsResponseBody | null> => {
+    if (!auth.enabled || !userId || !accessToken) return null;
 
+    const isCurrent = levelsGuard.start();
     setLoadingLevels(true);
     setLoadError(null);
     try {
       const data = await campanaService.getCampaignLevels();
+      if (!isCurrent()) return null;
       setLevelsData(data);
+      return data;
     } catch (err: unknown) {
-      setLoadError(getErrorMessage(err, 'No se pudo cargar el mapa de niveles de la campaña.'));
+      if (isCurrent()) {
+        setLoadError(getErrorMessage(err, 'No se pudo cargar el mapa de niveles de la campaña.'));
+      }
+      return null;
     } finally {
-      setLoadingLevels(false);
+      if (isCurrent()) setLoadingLevels(false);
     }
-  }, [auth.enabled, userId, accessToken]);
+  }, [auth.enabled, userId, accessToken, levelsGuard]);
+
+  const loadLevels = useCallback(async () => {
+    await fetchLevels();
+  }, [fetchLevels]);
 
   useEffect(() => {
     if (auth.loading) return;
-    let active = true;
-
-    const run = async () => {
-      if (!auth.enabled || !userId || !accessToken) {
-        if (active) {
-          setLevelsData(null);
-          setActiveSnapshot(null);
-          setFinishedSnapshotsByLevel({});
-          setScreen('map');
-          setLoadError(null);
-          setActionError(null);
-          setLoadingLevels(false);
-        }
-        return;
+    void fetchLevels().then((data) => {
+      if (data?.activeGame?.brokerId) {
+        setSelectedBrokerId(data.activeGame.brokerId);
       }
+    });
+    return () => levelsGuard.cancel();
+  }, [auth.loading, fetchLevels, levelsGuard]);
 
-      if (active) {
-        setLoadingLevels(true);
-        setLoadError(null);
-      }
-
-      try {
-        const data = await campanaService.getCampaignLevels();
-        if (active) {
-          setLevelsData(data);
-          if (data.activeGame?.brokerId) {
-            setSelectedBrokerId(data.activeGame.brokerId);
-          }
-        }
-      } catch (err: unknown) {
-        if (active) {
-          setLoadError(
-            getErrorMessage(err, 'No se pudo cargar el mapa de niveles de la campaña.'),
-          );
-        }
-      } finally {
-        if (active) {
-          setLoadingLevels(false);
-        }
-      }
-    };
-
-    void run();
-    return () => {
-      active = false;
-    };
-  }, [auth.loading, auth.enabled, userId, accessToken]);
+  // Justo después de cerrar un nivel, el mapa en memoria todavía lo da por abierto: no cuenta.
+  const listedGame = levelsData?.activeGame ?? null;
+  const openGame =
+    listedGame !== null &&
+    activeSnapshot?.portfolio.status === 'finished' &&
+    activeSnapshot.portfolio.id === listedGame.portfolioId
+      ? null
+      : listedGame;
 
   const handleStartLevel = async (
     levelId: CampaignHistoryLevelId,
-    brokerOverride?: string,
+    brokerId: string,
+    confirmArchive = false,
   ) => {
     if (busyActionRef.current) return;
-    const brokerId = brokerOverride ?? selectedBrokerId;
+    if (openGame && !confirmArchive) {
+      setPendingStart({ levelId, brokerId });
+      return;
+    }
+    setPendingStart(null);
 
     if (
       !pendingCreationKeyRef.current ||
@@ -213,6 +205,7 @@ export function CampanaView({
         levelId,
         brokerId,
         creationKey: pendingCreationKeyRef.current.key,
+        confirmArchive,
       });
       pendingCreationKeyRef.current = null;
       rememberFinishedSnapshot(snap);
@@ -220,6 +213,14 @@ export function CampanaView({
       setScreen(snap.portfolio.status === 'finished' && snap.result ? 'result' : 'play');
       void loadLevels();
     } catch (err: unknown) {
+      if (err instanceof CampanaServiceError && err.code === 'active_portfolio_exists') {
+        // Hay una partida que este mapa no conocía, por ejemplo abierta en otra pestaña.
+        const data = await fetchLevels();
+        if (data?.activeGame) {
+          setPendingStart({ levelId, brokerId });
+          return;
+        }
+      }
       setActionError(getErrorMessage(err, 'No se pudo iniciar el nivel de la campaña.'));
     } finally {
       busyActionRef.current = false;
@@ -377,7 +378,7 @@ export function CampanaView({
                   startingLevelId={startingLevelId}
                   continuingPortfolioId={continuingPortfolioId}
                   actionError={actionError}
-                  onStartLevel={(levelId) => void handleStartLevel(levelId)}
+                  onStartLevel={(levelId) => void handleStartLevel(levelId, selectedBrokerId)}
                   onContinueGame={(portfolioId) => void handleContinueGame(portfolioId)}
                   onReload={loadLevels}
                   reloading={loadingLevels}
@@ -466,6 +467,24 @@ export function CampanaView({
                     />
                   )}
                 </div>
+              )}
+
+              {pendingStart && openGame && (
+                <CampanaArchiveModal
+                  activeGame={openGame}
+                  targetLevelTitle={
+                    levelsData?.levels.find((level) => level.id === pendingStart.levelId)
+                      ?.publicTitle ?? 'este nivel'
+                  }
+                  brokerName={
+                    BROKER_CONFIGS.find((broker) => broker.id === pendingStart.brokerId)?.name ??
+                    pendingStart.brokerId
+                  }
+                  onCancel={() => setPendingStart(null)}
+                  onConfirm={() =>
+                    void handleStartLevel(pendingStart.levelId, pendingStart.brokerId, true)
+                  }
+                />
               )}
             </Tabs.Panel>
 

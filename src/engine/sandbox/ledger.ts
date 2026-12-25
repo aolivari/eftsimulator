@@ -19,6 +19,8 @@
 //    y `quoteSell`.
 //  - La venta consume lotes FIFO (los más antiguos primero) y la comisión de compra de cada lote se
 //    reparte en proporción a las participaciones que quedan.
+//  - Cobra un dividendo quien tenía participaciones antes de su fecha ex, aunque ya las haya vendido: el
+//    proveedor puede publicarlo después de la venta (`sharesHeldBefore`).
 import { EUR_DECIMALS, SHARES_DECIMALS } from '../../types/sandbox.js';
 import type {
   ApplyOperationResult,
@@ -26,6 +28,7 @@ import type {
   DividendOperation,
   EUR,
   FifoLot,
+  IsoDateTime,
   LedgerOperation,
   LedgerRejectionCode,
   LedgerState,
@@ -469,7 +472,31 @@ function applyCashOut(internal: InternalState, amount: unknown, label: string, k
   return null;
 }
 
-function applyDividend(internal: InternalState, op: DividendOperation): Rejection | null {
+/**
+ * Participaciones de `ticker` que se tenían antes de `exDate` (operaciones con `executedAt` < `exDate`).
+ * Las ventas anteriores restan; el resultado nunca es negativo.
+ */
+export function sharesHeldBefore(
+  operations: readonly LedgerOperation[],
+  ticker: string,
+  exDate: IsoDateTime,
+): Shares {
+  const limit = Date.parse(exDate);
+  let held = 0;
+  for (const op of operations) {
+    if (op.type !== 'buy' && op.type !== 'sell') continue;
+    if (op.ticker !== ticker) continue;
+    if (!(Date.parse(op.executedAt) < limit)) continue;
+    held = roundShares(held + (op.type === 'buy' ? op.shares : -op.shares));
+  }
+  return Math.max(0, held);
+}
+
+function applyDividend(
+  internal: InternalState,
+  op: DividendOperation,
+  previous: readonly LedgerOperation[],
+): Rejection | null {
   const ticker = checkTicker(op.ticker);
   if (!ticker.ok) return ticker;
   const gross = checkPositiveEur(op.amount, 'El dividendo bruto');
@@ -486,7 +513,8 @@ function applyDividend(internal: InternalState, op: DividendOperation): Rejectio
       `El dividendo neto (${fmtEur(fromCents(net.value))}) no coincide con el bruto menos la retención (${fmtEur(fromCents(expectedNet))}).`,
     );
   }
-  if (heldUnits(internal, ticker.value) <= 0) {
+  // Un dividendo publicado tarde se añade al libro después de la venta: manda lo que se tenía en la fecha ex.
+  if (heldUnits(internal, ticker.value) <= 0 && sharesHeldBefore(previous, ticker.value, op.exDate) <= 0) {
     return reject('insufficient_shares', `No tienes participaciones de ${ticker.value}: no corresponde cobrar su dividendo.`);
   }
   internal.cashCents += net.value;
@@ -494,7 +522,13 @@ function applyDividend(internal: InternalState, op: DividendOperation): Rejectio
   return null;
 }
 
-function applyToInternal(internal: InternalState, op: LedgerOperation, options: ApplyOptions): Rejection | null {
+/** `previous` son las operaciones ya aplicadas; solo hacen falta para los dividendos de posiciones cerradas. */
+function applyToInternal(
+  internal: InternalState,
+  op: LedgerOperation,
+  options: ApplyOptions,
+  previous: readonly LedgerOperation[],
+): Rejection | null {
   switch (op.type) {
     case 'deposit': {
       const cents = checkPositiveEur(op.amount, 'El ingreso');
@@ -512,7 +546,7 @@ function applyToInternal(internal: InternalState, op: LedgerOperation, options: 
     case 'custody':
       return applyCashOut(internal, op.amount, 'La custodia', 'custody');
     case 'dividend':
-      return applyDividend(internal, op);
+      return applyDividend(internal, op, previous);
     default: {
       const unknownType = (op as { type?: unknown }).type;
       return reject('invalid_amount', `Tipo de operación desconocido: ${String(unknownType)}.`);
@@ -520,15 +554,25 @@ function applyToInternal(internal: InternalState, op: LedgerOperation, options: 
   }
 }
 
-/**
- * Aplica una operación a un estado y devuelve el estado nuevo, o el motivo del rechazo.
- * No modifica el estado recibido.
- */
-export function applyOperation(state: LedgerState, op: LedgerOperation, options: ApplyOptions = {}): ApplyOperationResult {
+function applyToState(
+  state: LedgerState,
+  op: LedgerOperation,
+  options: ApplyOptions,
+  previous: readonly LedgerOperation[],
+): ApplyOperationResult {
   const internal = toInternal(state);
-  const rejection = applyToInternal(internal, op, options);
+  const rejection = applyToInternal(internal, op, options, previous);
   if (rejection) return rejection;
   return { ok: true, state: toPublic(internal, state) };
+}
+
+/**
+ * Aplica una operación a un estado y devuelve el estado nuevo, o el motivo del rechazo.
+ * No modifica el estado recibido. Sin el libro delante, un dividendo exige tener la posición abierta;
+ * para cobrar el de una posición ya vendida usa `appendOperation`.
+ */
+export function applyOperation(state: LedgerState, op: LedgerOperation, options: ApplyOptions = {}): ApplyOperationResult {
+  return applyToState(state, op, options, []);
 }
 
 /** Rechazo al derivar el estado, con la posición de la operación que falló. */
@@ -554,7 +598,8 @@ export function deriveLedgerState(operations: readonly LedgerOperation[], option
       };
     }
     seenKeys.add(op.idempotencyKey);
-    const rejection = applyToInternal(internal, op, options);
+    const previous = op.type === 'dividend' ? operations.slice(0, index) : [];
+    const rejection = applyToInternal(internal, op, options, previous);
     if (rejection) return { ...rejection, index, operationId: op.id };
   }
   return { ok: true, state: toPublic(internal) };
@@ -574,7 +619,7 @@ export function appendOperation(
   }
   const derived = deriveLedgerState(operations, options);
   if (!derived.ok) return { ok: false, code: derived.code, reason: derived.reason };
-  return applyOperation(derived.state, op, options);
+  return applyToState(derived.state, op, options, operations);
 }
 
 // ─── Presupuestos de órdenes ─────────────────────────────────────────────────
