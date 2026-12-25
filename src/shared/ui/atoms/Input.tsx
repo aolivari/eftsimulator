@@ -41,12 +41,10 @@ export interface BufferedNumberInputProps {
   allowDecimals?: boolean;
 }
 
-function formatNumberValue(v: number, decimals?: number): string {
+/** Con coma decimal, como el resto de cifras. Sin puntos de miles: al confirmar se leerían como decimales. */
+function formatNumberValue(v: number, decimals = 2): string {
   if (v === 0) return '';
-  if (decimals !== undefined) {
-    return Number(v.toFixed(decimals)).toString();
-  }
-  return Number(v.toFixed(2)).toString();
+  return Number(v.toFixed(decimals)).toString().replace('.', ',');
 }
 
 export function BufferedNumberInput({

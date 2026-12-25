@@ -57,7 +57,7 @@ src/
     ui/                      Componentes reutilizables (atoms, molecules, compound, organisms)
       atoms/                 Button, Input, BufferedNumberInput, Badge
       molecules/             FormField, HelpTooltip, GlossaryPanel
-      compound/              ViewTemplate (Root/Header/Section/Grid/Footer), Card (Root/Header/Body), Tabs (Root/List/Trigger/Panel, Side*), Modal (Root/Title/Actions)
+      compound/              ViewTemplate (Root/Header/Section/Grid/Footer), Card (Root/Header/Body), Tabs (Root/List/Trigger/Panel, Side*; abre cada pestaña por su principio, y `useOpenFromTop` hace lo mismo con las pantallas de dentro), Modal (Root/Title/Actions)
       organisms/             GrowthChart (gráfica principal compartida entre vistas), SandboxOrderTicket (orden de compra/venta compartida por sandbox y campaña)
       hooks/                 useDebouncedValue, useInView
       index.ts               ÚNICO punto de entrada de la UI compartida

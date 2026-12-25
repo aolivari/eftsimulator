@@ -28,7 +28,7 @@ import {
   type EtfSearchItem,
 } from '../services/portfolioService';
 import type { PortfolioAllocationProps } from '../types';
-import { NUMBER_LOCALE } from '../../../shared/utils';
+import { formatCurrency, formatPercent, formatSignedPercent, NUMBER_LOCALE } from '../../../shared/utils';
 import { Badge } from '../../../shared/ui';
 import { detectAssetClass } from '../../../engine/cycleSimulator';
 
@@ -435,7 +435,7 @@ export default function PortfolioAllocation({
             type="button"
             onClick={() => handleApplyGlobalHorizon('tenYear')}
             className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-slate-500 hover:bg-slate-50/50 text-slate-700 hover:text-slate-800 text-[13px] font-bold transition cursor-pointer"
-            title="Aplica la media histórica a largo plazo (ej. VWCE ~8.5%, SXR8 ~10.2%)"
+            title="Aplica la media histórica a largo plazo (ej. VWCE ~8,5 %, SXR8 ~10,2 %)"
           >
             Largo plazo
           </button>
@@ -567,7 +567,7 @@ export default function PortfolioAllocation({
               Rentabilidad Ponderada
             </span>
             <span className="text-sm font-semibold text-slate-700">
-              {weightedReturn.toFixed(2)}% / año
+              {formatPercent(weightedReturn, 2)}&nbsp;% / año
             </span>
           </div>
 
@@ -588,7 +588,7 @@ export default function PortfolioAllocation({
               </button>
             </div>
             <span className="text-sm font-semibold text-slate-800">
-              {weightedTER.toFixed(2)}% / año
+              {formatPercent(weightedTER, 2)}&nbsp;% / año
             </span>
 
             {showTerExplainer && (
@@ -614,7 +614,7 @@ export default function PortfolioAllocation({
                 <div className="bg-slate-800/80 p-2 rounded-lg space-y-1 text-[13px]">
                   <p className="text-slate-200">
                     • <strong className="text-orange-300">Fuente oficial:</strong> Ficha técnica
-                    (DFI / KID) y catálogo de JustETF/Morningstar (ej: VWCE = 0,22%, SXR8 = 0,07%).
+                    (DFI / KID) y catálogo de JustETF/Morningstar (ej: VWCE = 0,22&nbsp;%, SXR8 = 0,07&nbsp;%).
                   </p>
                   <p className="text-slate-200">
                     • <strong className="text-orange-300">Coste Medio:</strong> Es la media
@@ -641,7 +641,7 @@ export default function PortfolioAllocation({
                 taxDragPct > 0 ? 'text-amber-600' : 'text-slate-700'
               }`}
             >
-              {taxDragPct > 0 ? `-${taxDragPct.toFixed(2)}% / año (Dist)` : '0.00% (100% Acc)'}
+              {taxDragPct > 0 ? `-${formatPercent(taxDragPct, 2)}\u00a0% / año (Dist)` : '0\u00a0% (100\u00a0% Acc)'}
             </span>
           </div>
         </div>
@@ -652,9 +652,9 @@ export default function PortfolioAllocation({
               type="button"
               onClick={handleNormalize100}
               className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold transition cursor-pointer"
-              title="Ajustar proporcionalmente todos los ETFs para que sumen exactamente 100%"
+              title="Ajustar proporcionalmente todos los ETFs para que sumen exactamente 100 %"
             >
-              <span>Ajustar al 100%</span>
+              <span>Ajustar al 100&nbsp;%</span>
             </button>
           )}
 
@@ -664,7 +664,7 @@ export default function PortfolioAllocation({
             className="flex items-center gap-1 px-3 py-1.5 rounded-md bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold transition cursor-pointer"
           >
             <Percent className="w-3.5 h-3.5 text-slate-600" />
-            <span>Repartir 100% Equitativo</span>
+            <span>Repartir 100&nbsp;% Equitativo</span>
           </button>
 
           <div
@@ -677,11 +677,11 @@ export default function PortfolioAllocation({
             }`}
           >
             <span>
-              Total: {Math.round(currentTotal * 10) / 10}%{' '}
+              Total: {currentTotal.toLocaleString(NUMBER_LOCALE, { maximumFractionDigits: 1 })}&nbsp;%{' '}
               {Math.round(currentTotal) === 100
                 ? '(Válido)'
                 : currentTotal > 100
-                ? '(Supera el 100%)'
+                ? '(Supera el 100\u00a0%)'
                 : `(Sobrante ${unassignedCash.toLocaleString(NUMBER_LOCALE)} €)`}
             </span>
           </div>
@@ -709,7 +709,7 @@ export default function PortfolioAllocation({
                 </Pie>
                 <Tooltip
                   formatter={(val: number) => [
-                    `${val}%`,
+                    `${val.toLocaleString(NUMBER_LOCALE)}\u00a0%`,
                     allocationTab === 'recurring'
                       ? 'Peso en Aporte Periódico'
                       : 'Peso en Capital Inicial',
@@ -824,7 +824,7 @@ export default function PortfolioAllocation({
                         value={price}
                         onCommit={(newPrice) => handlePriceChange(etf.id, newPrice)}
                         min={0.01}
-                        placeholder="0.00"
+                        placeholder="0,00"
                         suffix="€/título"
                         className="w-16 bg-transparent font-semibold text-orange-950 text-right focus:outline-none focus:bg-white focus:px-1 rounded"
                       />
@@ -834,7 +834,7 @@ export default function PortfolioAllocation({
                       className="text-[13px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 shrink-0 whitespace-nowrap"
                       title="TER (Total Expense Ratio): Comisión anual interna del fondo descontada del valor liquidativo."
                     >
-                      TER: {etf.ter}%
+                      TER: {etf.ter.toLocaleString(NUMBER_LOCALE)}&nbsp;%
                     </span>
 
                     <span className="text-xs text-slate-600 hidden md:inline truncate max-w-[200px]">
@@ -896,9 +896,8 @@ export default function PortfolioAllocation({
                             : 'bg-rose-100 text-rose-800 border border-rose-300'
                         }`}
                       >
-                        {(live.changePercent ?? 0) >= 0 ? '+' : ''}
-                        {live.changePercent}% ({(live.change ?? 0) >= 0 ? '+' : ''}
-                        {live.change} €)
+                        {formatSignedPercent(live.changePercent ?? 0, 2)} ({(live.change ?? 0) > 0 ? '+' : ''}
+                        {formatCurrency(live.change ?? 0, 2)} €)
                       </span>
 
                       <span
@@ -907,7 +906,7 @@ export default function PortfolioAllocation({
                             ? 'bg-slate-50 text-slate-700 border border-slate-200'
                             : 'bg-amber-50 text-amber-700 border border-amber-200'
                         }`}
-                        title={`Cotización: ${live.price} € vs Media 200 días: ${live.twoHundredDayAverage?.toFixed(2)} €`}
+                        title={`Cotización: ${formatCurrency(live.price, 2)} € vs Media 200 días: ${live.twoHundredDayAverage ? formatCurrency(live.twoHundredDayAverage, 2) : '—'} €`}
                       >
                         {live.trend === 'bullish'
                           ? '🟢 Tendencia Alcista (> MM200)'
@@ -918,9 +917,9 @@ export default function PortfolioAllocation({
                     {live.fiftyTwoWeekHigh && live.fiftyTwoWeekLow && (
                       <div
                         className="flex items-center gap-1.5 text-[13px] text-slate-600 font-bold ml-auto"
-                        title={`Rango anual 52 semanas: Mínimo ${live.fiftyTwoWeekLow} € - Máximo ${live.fiftyTwoWeekHigh} €`}
+                        title={`Rango anual 52 semanas: Mínimo ${formatCurrency(live.fiftyTwoWeekLow, 2)} € - Máximo ${formatCurrency(live.fiftyTwoWeekHigh, 2)} €`}
                       >
-                        <span>52S: {live.fiftyTwoWeekLow} €</span>
+                        <span>52S: {formatCurrency(live.fiftyTwoWeekLow, 2)} €</span>
                         <div className="w-16 h-1.5 bg-slate-200 rounded-full overflow-hidden relative">
                           <div
                             className="h-full bg-orange-500 rounded-full"
@@ -937,7 +936,7 @@ export default function PortfolioAllocation({
                             }}
                           />
                         </div>
-                        <span>{live.fiftyTwoWeekHigh} €</span>
+                        <span>{formatCurrency(live.fiftyTwoWeekHigh, 2)} €</span>
                       </div>
                     )}
                   </div>
@@ -958,7 +957,7 @@ export default function PortfolioAllocation({
                           min={-50}
                           max={100}
                           decimals={1}
-                          placeholder="0.0"
+                          placeholder="0,0"
                           suffix="% anual"
                           className="w-12 bg-transparent text-right font-semibold text-slate-800 text-xs focus:outline-none"
                         />
@@ -981,7 +980,7 @@ export default function PortfolioAllocation({
                           }`}
                           title="Hacer clic para proyectar con la media histórica a largo plazo"
                         >
-                          Hist: {hist.tenYear >= 0 ? `+${hist.tenYear}%` : `${hist.tenYear}%`}
+                          Hist: {formatSignedPercent(hist.tenYear, 2)}
                         </button>
                       )}
 
@@ -996,7 +995,7 @@ export default function PortfolioAllocation({
                           }`}
                           title="Hacer clic para proyectar con los últimos 5 años (5Y CAGR)"
                         >
-                          5Y: {hist.fiveYear >= 0 ? `+${hist.fiveYear}%` : `${hist.fiveYear}%`}
+                          5Y: {formatSignedPercent(hist.fiveYear, 2)}
                         </button>
                       )}
 
@@ -1011,7 +1010,7 @@ export default function PortfolioAllocation({
                           }`}
                           title="Hacer clic para proyectar con los últimos 3 años (3Y CAGR)"
                         >
-                          3Y: {hist.threeYear >= 0 ? `+${hist.threeYear}%` : `${hist.threeYear}%`}
+                          3Y: {formatSignedPercent(hist.threeYear, 2)}
                         </button>
                       )}
 
@@ -1026,7 +1025,7 @@ export default function PortfolioAllocation({
                           }`}
                           title="Hacer clic para proyectar con el último año cerrado (1Y)"
                         >
-                          1Y: {hist.oneYear >= 0 ? `+${hist.oneYear}%` : `${hist.oneYear}%`}
+                          1Y: {formatSignedPercent(hist.oneYear, 2)}
                         </button>
                       )}
 
@@ -1065,9 +1064,7 @@ export default function PortfolioAllocation({
                             }`}
                           >
                             <span className="text-slate-600">{ar.year}:</span>
-                            <span>
-                              {ar.returnPct >= 0 ? `+${ar.returnPct}%` : `${ar.returnPct}%`}
-                            </span>
+                            <span>{formatSignedPercent(ar.returnPct, 2)}</span>
                           </div>
                         ))}
                       </div>
@@ -1182,18 +1179,18 @@ export default function PortfolioAllocation({
                         €)
                         {remainderCash > 0 && (
                           <span className="text-amber-700 font-bold ml-1">
-                            + {remainderCash.toFixed(2)} € en efectivo suelto
+                            + {formatCurrency(remainderCash, 2)} € en efectivo suelto
                           </span>
                         )}
                         {sharesExact % 1 !== 0 && (
                           <span className="text-indigo-600 font-medium ml-1">
-                            (o {sharesExact.toFixed(2)} títulos fraccionados)
+                            (o {sharesExact.toLocaleString(NUMBER_LOCALE, { maximumFractionDigits: 2 })} títulos fraccionados)
                           </span>
                         )}
                       </span>
                     ) : (
                       <span className="text-slate-600 italic">
-                        Sin títulos asignados (importe inferior al precio de 1 título: {price} €)
+                        Sin títulos asignados (importe inferior al precio de 1 título: {formatCurrency(price, 2)} €)
                       </span>
                     )}
                   </div>
@@ -1206,7 +1203,7 @@ export default function PortfolioAllocation({
                           : 'bg-slate-100 text-slate-600'
                       }`}
                     >
-                      ING: {isIngFree ? '0 €' : '3 € + 0,1%'}
+                      ING: {isIngFree ? '0 €' : '3 € + 0,1\u00a0%'}
                     </span>
                     <span
                       className={`inline-flex items-center gap-1 text-[13px] px-2 py-0.5 rounded font-bold ${
@@ -1218,7 +1215,7 @@ export default function PortfolioAllocation({
                       Trade Republic: {isTrFree ? '0 €' : '1 €'}
                     </span>
                     <span className="inline-flex items-center gap-1 text-[13px] px-2 py-0.5 rounded font-bold bg-slate-50 text-slate-700 border border-slate-200">
-                      MyInvestor: 0,12%
+                      MyInvestor: 0,12&nbsp;%
                     </span>
                   </div>
                 </div>

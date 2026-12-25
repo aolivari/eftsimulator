@@ -199,7 +199,7 @@ function CampaignPriceTooltip({ active, payload, label }: ChartTooltipProps) {
   const sorted = [...payload].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0));
 
   return (
-    <div className="bg-white border border-slate-200 rounded-md p-3 shadow-lg max-w-[240px] text-xs space-y-1.5">
+    <div className="bg-white border border-slate-200 rounded-md p-3 shadow-lg max-w-xs text-xs space-y-1.5">
       <p className="num font-semibold text-slate-900 border-b border-slate-100 pb-1">
         {label} (base 100)
       </p>
@@ -208,18 +208,19 @@ function CampaignPriceTooltip({ active, payload, label }: ChartTooltipProps) {
           const val = Number(entry.value ?? 0);
           const pctFromStart = val - 100;
           return (
-            <div key={String(entry.dataKey)} className="flex items-center justify-between gap-3">
+            <div key={String(entry.dataKey)} className="flex flex-wrap items-center justify-between gap-x-3">
               <span className="flex items-center gap-1.5 min-w-0 text-slate-700">
                 <span
                   className="h-2 w-2 rounded-full shrink-0"
                   style={{ backgroundColor: entry.color ?? '#141414' }}
                   aria-hidden="true"
                 />
-                <span className="truncate">{entry.name}</span>
+                <span>{entry.name}</span>
               </span>
-              <span className="num font-semibold text-slate-900 shrink-0">
+              <span className="num ml-auto font-semibold text-slate-900">
                 {priceFmt.format(val)} €{' '}
-                <span className={`font-normal ${resultToneOnLight(pctFromStart)}`}>
+                {/* En móvil no cabe junto al nombre y, con base 100, repite el precio */}
+                <span className={`hidden font-normal sm:inline ${resultToneOnLight(pctFromStart)}`}>
                   ({formatSignedPercent(pctFromStart)})
                 </span>
               </span>
@@ -1141,8 +1142,9 @@ export function CampanaPlayPanel({
                             {formatSignedPercent(asset.changeSinceStartPct)}
                           </span>
                         </div>
-                        <span className="num text-xs text-slate-600">
-                          {assetShares > 0 ? `Valor: ${formatEurExact(marketValue)}` : '0 part.'}
+                        <span className="text-xs text-slate-600">
+                          {assetShares > 0 && 'Valor: '}
+                          <span className="num">{assetShares > 0 ? formatEurExact(marketValue) : '0 part.'}</span>
                         </span>
                       </div>
                     </div>

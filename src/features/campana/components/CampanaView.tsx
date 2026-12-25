@@ -8,6 +8,7 @@ import {
   type CampaignStateSnapshot,
 } from '../../../types';
 import { useAuth } from '../../cuentas';
+import { CAMPANA_SCREENS_ID, useCampanaScreen } from '../hooks/useCampanaScreen';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type {
   CampanaViewProps,
@@ -50,6 +51,7 @@ export function CampanaView({
   const auth = useAuth();
   const [tabMode, setTabMode] = useState<CampaignTabMode>(initialMode);
   const [screen, setScreen] = useState<CampaignViewScreen>('map');
+  useCampanaScreen(screen);
 
   const [levelsData, setLevelsData] = useState<CampaignLevelsResponseBody | null>(null);
   const [loadingLevels, setLoadingLevels] = useState(false);
@@ -321,6 +323,7 @@ export function CampanaView({
           </div>
 
           <Tabs.Root
+            id={CAMPANA_SCREENS_ID}
             value={tabMode}
             onValueChange={(next) => setTabMode(next as CampaignTabMode)}
           >

@@ -6,6 +6,27 @@ interface CaseDetailCardProps {
   businessCase: BusinessCaseProfile;
 }
 
+/** Una cifra con su signo y su unidad: «+33%», «0 €», «6.000 €/año». */
+const FIGURE = /([+−-]?\d[\d.,]*(?:\s?%|\s?€(?:\/año)?)?)/;
+
+/** Solo la cifra va en `num`: así el resto de la frase puede pasar a otra línea si no cabe. */
+function MetricText({ text }: { text: string }) {
+  // Con un grupo de captura, `split` deja las cifras en las posiciones impares.
+  return (
+    <>
+      {text.split(FIGURE).map((part, index) =>
+        index % 2 === 1 ? (
+          <span key={index} className="num">
+            {part}
+          </span>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
 export function CaseDetailCard({ businessCase }: CaseDetailCardProps) {
   return (
     <div className="space-y-4">
@@ -105,8 +126,8 @@ export function CaseDetailCard({ businessCase }: CaseDetailCardProps) {
               <p className="text-xs text-slate-600 leading-relaxed">{benefit.description}</p>
               {benefit.metric && (
                 <div className="pt-1">
-                  <span className="num inline-block rounded bg-emerald-100/80 px-2 py-1 text-xs font-semibold text-emerald-800">
-                    {benefit.metric}
+                  <span className="inline-block rounded bg-emerald-100/80 px-2 py-1 text-xs font-semibold text-emerald-800">
+                    <MetricText text={benefit.metric} />
                   </span>
                 </div>
               )}

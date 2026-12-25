@@ -25,7 +25,7 @@ import {
   PRESET_TIMELINE_PLANS,
   getDefault10YearTimelinePlan,
 } from '../../../data/multiYearTimelinePresets';
-import { formatCurrency } from '../../../shared/utils';
+import { formatCurrency, formatSignedPercent, NUMBER_LOCALE } from '../../../shared/utils';
 import { LATE_CRASH_PLAN_ID, PROTECTED_DEFENSIVE_PCT } from '../../../engine/cycleSimulator';
 import { useInView } from '../../../shared/ui';
 import type { CycleSimulatorProps } from '../types';
@@ -161,7 +161,7 @@ export default function CycleSimulator({
                 <span className="sm:hidden">Línea Temporal</span>
                 <span className="hidden sm:inline">Línea temporal</span>
                 <span
-                  className={`text-[13px] font-bold px-1.5 py-0.2 rounded-full shrink-0 ${
+                  className={`max-[374px]:hidden text-[13px] font-bold px-1.5 py-0.2 rounded-full shrink-0 ${
                     activeSubTab === 'timeline'
                       ? 'bg-orange-100 text-orange-800'
                       : 'bg-slate-200/80 text-slate-600 sm:bg-slate-100'
@@ -184,7 +184,7 @@ export default function CycleSimulator({
                 <span className="sm:hidden">Crisis Reales</span>
                 <span className="hidden sm:inline">Crisis reales</span>
                 <span
-                  className={`text-[13px] font-bold px-1.5 py-0.2 rounded-full shrink-0 ${
+                  className={`max-[374px]:hidden text-[13px] font-bold px-1.5 py-0.2 rounded-full shrink-0 ${
                     activeSubTab === 'events'
                       ? 'bg-orange-100 text-orange-800'
                       : 'bg-slate-200/80 text-slate-600 sm:bg-slate-100'
@@ -246,7 +246,7 @@ export default function CycleSimulator({
                             key={seg.id}
                             style={{ width: `${Math.max(6, widthPercent)}%` }}
                             onClick={() => setIsModalOpen(true)}
-                            className={`h-full rounded-lg transition-all flex flex-col items-center justify-center text-white px-1 relative group cursor-pointer ${
+                            className={`h-full min-w-0 overflow-hidden rounded-lg transition-all flex flex-col items-center justify-center text-white ${isNarrow ? 'px-0.5' : 'px-1'} relative group cursor-pointer ${
                               seg.type === 'crisis'
                                 ? 'bg-rose-600 hover:bg-rose-700'
                                 : seg.type === 'expansion'
@@ -261,7 +261,12 @@ export default function CycleSimulator({
                                 : `Años ${range.startYear} a ${range.endYear}`
                             }): ${seg.tagline}`}
                           >
-                            <span className="text-[13px] sm:text-xs font-semibold leading-none truncate w-full text-center">
+                            {/* En un tramo estrecho no hay nombre debajo: el rango puede usar dos líneas */}
+                            <span
+                              className={`text-[13px] sm:text-xs font-semibold leading-none w-full text-center ${
+                                isNarrow ? '' : 'truncate'
+                              }`}
+                            >
                               {range.isSingleYear
                                 ? `A${range.startYear}`
                                 : `A${range.startYear}–${range.endYear}`}
@@ -433,7 +438,7 @@ export default function CycleSimulator({
                   {!isSavingsPlan && (
                     <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-bold text-slate-600">Importe fijo inicial:</span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {[5000, 10000, 20000, 50000].map((amount) => (
                           <button
                             type="button"
@@ -515,7 +520,7 @@ export default function CycleSimulator({
 
                               <div className="flex items-center gap-2">
                                 <span className="text-[13px] font-bold text-rose-600">
-                                  S&P 500: {sp500Return > 0 ? `+${sp500Return}%` : `${sp500Return}%`}
+                                  S&P 500: {formatSignedPercent(sp500Return)}
                                 </span>
                                 <span
                                   className={`text-xs font-semibold px-2 py-0.5 rounded-lg transition ${
@@ -595,7 +600,7 @@ export default function CycleSimulator({
 
                               <div className="flex items-center gap-2">
                                 <span className="text-[13px] font-bold text-data-700">
-                                  S&P 500: +{sp500Return}%
+                                  S&P 500: {formatSignedPercent(sp500Return)}
                                 </span>
                                 <span
                                   className={`text-xs font-semibold px-2 py-0.5 rounded-lg transition ${
@@ -692,8 +697,7 @@ export default function CycleSimulator({
                         >
                           {simulationResult.totalProfit >= 0 ? '+' : ''}
                           {formatCurrency(simulationResult.totalProfit)} € (
-                          {simulationResult.totalReturnPct >= 0 ? '+' : ''}
-                          {simulationResult.totalReturnPct}%)
+                          {formatSignedPercent(simulationResult.totalReturnPct)})
                         </div>
                       </div>
 
@@ -705,7 +709,7 @@ export default function CycleSimulator({
                           </span>
                         </div>
                         <div className="text-xl sm:text-2xl font-semibold text-rose-600">
-                          {simulationResult.maxDrawdownPct}%
+                          {formatSignedPercent(simulationResult.maxDrawdownPct)}
                         </div>
                         <div className="text-xs font-medium text-slate-600">
                           Suelo en: {simulationResult.drawdownTroughDate || 'N/D'}
@@ -721,7 +725,7 @@ export default function CycleSimulator({
                         {isSavingsPlan && (simulationResult.dcaBenefitVsLumpSumPct ?? 0) > 0 ? (
                           <>
                             <div className="text-xl sm:text-2xl font-semibold text-emerald-700">
-                              +{simulationResult.dcaBenefitVsLumpSumPct}%
+                              {formatSignedPercent(simulationResult.dcaBenefitVsLumpSumPct ?? 0)}
                             </div>
                             <div className="text-xs font-medium text-slate-600">
                               Diferencia frente a invertir todo al inicio
@@ -736,8 +740,8 @@ export default function CycleSimulator({
                                   : 'text-rose-600'
                               }`}
                             >
-                              {simulationResult.annualizedReturnPct >= 0 ? '+' : ''}
-                              {simulationResult.annualizedReturnPct}% / año
+                              {formatSignedPercent(simulationResult.annualizedReturnPct)}{' '}
+                              <span className="whitespace-nowrap text-xs">/ año</span>
                             </div>
                             <div className="text-xs font-medium text-slate-600">
                               Duración: {activeCycle.durationLabel}
@@ -770,7 +774,7 @@ export default function CycleSimulator({
                                   {item.ticker}
                                 </span>
                                 <span className="text-[13px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">
-                                  {item.weightPct}%
+                                  {item.weightPct.toLocaleString(NUMBER_LOCALE)}&nbsp;%
                                 </span>
                               </div>
                               <div className="text-[13px] text-slate-600 truncate">{item.name}</div>
@@ -785,8 +789,7 @@ export default function CycleSimulator({
                                   item.totalReturnPct >= 0 ? 'text-emerald-700' : 'text-rose-600'
                                 }`}
                               >
-                                {item.totalReturnPct >= 0 ? '+' : ''}
-                                {item.totalReturnPct}%
+                                {formatSignedPercent(item.totalReturnPct)}
                               </div>
                               <div className="text-xs font-bold text-slate-800">
                                 {formatCurrency(item.finalValue)} €
