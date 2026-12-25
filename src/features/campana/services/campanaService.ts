@@ -50,6 +50,8 @@ const ERROR_MESSAGES: Record<CampaignErrorCode, string> = {
     'Este nivel todavía está bloqueado. Completa el nivel anterior con al menos 1 estrella para desbloquearlo.',
   portfolio_not_found: 'No se encontró la partida o el reto solicitado.',
   portfolio_not_active: 'La partida ya ha finalizado o está archivada y no admite cambios.',
+  active_portfolio_exists:
+    'Tienes una partida en curso. Confirma que quieres archivarla antes de empezar otra.',
   active_challenge_exists:
     'Ya tienes un reto en vivo activo de este tipo. Ábrelo o abandónalo antes de empezar otro.',
   challenge_finished:
@@ -188,6 +190,7 @@ export async function startCampaignLevel(
       levelId: input.levelId,
       ...(input.brokerId ? { brokerId: input.brokerId } : {}),
       creationKey: input.creationKey,
+      ...(input.confirmArchive ? { confirmArchive: true } : {}),
     },
   });
 }

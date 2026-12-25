@@ -909,8 +909,8 @@ export default function PortfolioAllocation({
                         title={`Cotización: ${formatCurrency(live.price, 2)} € vs Media 200 días: ${live.twoHundredDayAverage ? formatCurrency(live.twoHundredDayAverage, 2) : '—'} €`}
                       >
                         {live.trend === 'bullish'
-                          ? '🟢 Tendencia Alcista (> MM200)'
-                          : '🟡 Corrección (< MM200)'}
+                          ? 'Tendencia alcista (> MM200)'
+                          : 'Corrección (< MM200)'}
                       </span>
                     </div>
 
@@ -1167,7 +1167,7 @@ export default function PortfolioAllocation({
                   <div className="flex items-center gap-2 flex-wrap">
                     {wholeShares > 0 ? (
                       <span className="font-medium text-slate-700">
-                        📦 Compra:{' '}
+                        Compra:{' '}
                         <strong className="text-slate-900">
                           {wholeShares} {wholeShares === 1 ? 'título entero' : 'títulos enteros'}
                         </strong>{' '}

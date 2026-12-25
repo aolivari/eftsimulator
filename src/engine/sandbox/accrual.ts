@@ -425,8 +425,8 @@ export function planPortfolioAccrual(input: PlanAccrualInput): AccrualPlanResult
     for (const div of data.dividends) {
       const exMs = Date.parse(div.exDate);
       if (!Number.isFinite(exMs) || exMs > nowMs) continue;
-      // Omitimos `payDate` explícitamente para que `resolveDividend` feche `executedAt = exDate`
-      // (evita el rechazo `insufficient_shares` cuando se vende entre la fecha ex y el pago, SBX-06).
+      // Omitimos `payDate` explícitamente para que `resolveDividend` feche `executedAt = exDate`:
+      // en orden cronológico el cobro queda antes de una venta hecha entre la fecha ex y el pago (SBX-06).
       rawDividendEvents.push({
         ticker: div.ticker || ticker,
         exDate: new Date(exMs).toISOString(),
@@ -463,26 +463,12 @@ export function planPortfolioAccrual(input: PlanAccrualInput): AccrualPlanResult
   });
 
   // 2. Dividendos vencidos hasta `now` en ETFs de distribución (SBX-06).
+  // Incluye el de una posición ya vendida si se tenía antes de la fecha ex: Yahoo puede publicarlo tarde.
   const existingKeys = new Set(existingOperations.map((op) => op.idempotencyKey));
-  const dividendPlan = planDividends(existingOperations, rawDividendEvents, {
+  const plannedDividends = planDividends(existingOperations, rawDividendEvents, {
     portfolioId: portfolio.id,
     isDistributing,
-  });
-
-  // `appendOperation` y la RPC validan las operaciones nuevas al final del libro actual:
-  // si un ETF ya fue vendido al 100 % en una sesión anterior antes de que Yahoo publicase un
-  // dividendo atrasado, `appendOperation` rechazaría `dividend` con `insufficient_shares`.
-  const openTickersAtBaseEnd = new Set(baseDerived.state.positions.map((p) => p.ticker));
-  const plannedDividends = dividendPlan.operations.filter((divOp) => {
-    if (existingKeys.has(divOp.idempotencyKey)) return false;
-    if (!openTickersAtBaseEnd.has(divOp.ticker)) {
-      warnings.push(
-        `Se omitió el dividendo atrasado de ${divOp.ticker} (fecha ex ${divOp.exDate.slice(0, 10)}) porque la posición ya estaba cerrada en el libro.`,
-      );
-      return false;
-    }
-    return true;
-  });
+  }).operations.filter((divOp) => !existingKeys.has(divOp.idempotencyKey));
 
   // 3. Simulación cronológica unificada con liquidación de custodia por trimestre natural cerrado (SBX-04).
   const closedQuarters = closedQuartersBetween(startedAt, now);

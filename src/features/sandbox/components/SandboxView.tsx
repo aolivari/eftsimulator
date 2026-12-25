@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Info, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
 import { Badge, Button, Tabs, ViewTemplate } from '../../../shared/ui';
-import { formatCurrency } from '../../../shared/utils';
+import { accountScopeKey, createRequestGuard, formatCurrency } from '../../../shared/utils';
 import { useAuth } from '../../cuentas';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
 import type {
@@ -19,12 +19,16 @@ import { SandboxMarketPanel } from './SandboxMarketPanel';
 import { SandboxPortfolioPanel } from './SandboxPortfolioPanel';
 import { SandboxResetModal } from './SandboxResetModal';
 
-
-
 const SANDBOX_NOTICE =
   'Simulador educativo con dinero ficticio, sin ejecución de órdenes reales en mercado. Los precios en euros proceden de fuente pública no oficial (Yahoo Finance), pueden presentar retraso o corresponder al último cierre cuando el mercado está cerrado. Los impuestos mostrados son una estimación fiscal simplificada que no sustituye asesoramiento fiscal ni constituye recomendación de inversión (CNMV / MiFID).';
 
-export function SandboxView({
+/** Se monta de cero al cambiar de cuenta, para que no quede a la vista ningún dato de la anterior. */
+export function SandboxView(props: SandboxViewProps) {
+  const auth = useAuth();
+  return <SandboxAccountView key={accountScopeKey(auth.user?.id)} {...props} />;
+}
+
+function SandboxAccountView({
   initialSection = 'portfolio',
   onOpenAuth,
   renderPortfolioPanel,
@@ -35,88 +39,56 @@ export function SandboxView({
   const auth = useAuth();
   const [section, setSection] = useState<SandboxSectionId>(initialSection);
   const [snapshot, setSnapshot] = useState<ActivePortfolioSnapshot | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(auth.user !== null);
   const [error, setError] = useState<string | null>(null);
   const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [requestGuard] = useState(createRequestGuard);
 
   const accessToken = auth.session?.access_token;
   const userId = auth.user?.id;
 
   const loadState = useCallback(async () => {
-    if (!auth.enabled || !userId || !accessToken) {
-      setSnapshot(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
+    if (!auth.enabled || !userId || !accessToken) return;
 
+    const isCurrent = requestGuard.start();
     setLoading(true);
     setError(null);
     try {
       const res = await sandboxService.getSandboxState();
-      setSnapshot(res.portfolio ? res : null);
+      if (isCurrent()) setSnapshot(res.portfolio ? res : null);
     } catch (err: unknown) {
-      if (err instanceof SandboxServiceError) {
-        setError(err.message);
-      } else if (err instanceof Error) {
-        setError(err.message);
-      } else {
-        setError('No se pudo cargar tu cartera del simulador.');
-      }
+      if (!isCurrent()) return;
+      setError(
+        err instanceof SandboxServiceError || err instanceof Error
+          ? err.message
+          : 'No se pudo cargar tu cartera del simulador.',
+      );
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [auth.enabled, userId, accessToken]);
+  }, [auth.enabled, userId, accessToken, requestGuard]);
 
   useEffect(() => {
     if (auth.loading) return;
-    let active = true;
+    void loadState();
+    return () => requestGuard.cancel();
+  }, [auth.loading, loadState, requestGuard]);
 
-    const run = async () => {
-      if (!auth.enabled || !userId || !accessToken) {
-        if (active) {
-          setSnapshot(null);
-          setError(null);
-          setLoading(false);
-        }
-        return;
-      }
-
-      if (active) {
-        setLoading(true);
-        setError(null);
-      }
-
-      try {
-        const res = await sandboxService.getSandboxState();
-        if (active) {
-          setSnapshot(res.portfolio ? res : null);
-        }
-      } catch (err: unknown) {
-        if (active) {
-          const message =
-            err instanceof SandboxServiceError || err instanceof Error
-              ? err.message
-              : 'No se pudo cargar tu cartera del simulador.';
-          setError(message);
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void run();
-    return () => {
-      active = false;
-    };
-  }, [auth.loading, auth.enabled, userId, accessToken]);
+  /** Lo que devuelve un alta, una orden o un reinicio es más nuevo que cualquier carga en curso. */
+  const applySnapshot = useCallback(
+    (next: ActivePortfolioSnapshot | null) => {
+      requestGuard.cancel();
+      setLoading(false);
+      setError(null);
+      setSnapshot(next);
+    },
+    [requestGuard],
+  );
 
   const panelProps: SandboxPanelProps | null = snapshot
     ? {
         snapshot,
-        onSnapshotChange: setSnapshot,
+        onSnapshotChange: applySnapshot,
         onReload: loadState,
         onNavigateSection: setSection,
       }
@@ -199,12 +171,7 @@ export function SandboxView({
 
       {/* Estado 4: usuario autenticado sin cartera activa → alta */}
       {!auth.loading && auth.enabled && auth.user && !loading && !error && !snapshot && (
-        <SandboxCreateForm
-          onCreated={(created) => {
-            setError(null);
-            setSnapshot(created);
-          }}
-        />
+        <SandboxCreateForm onCreated={applySnapshot} />
       )}
 
       {/* Estado 5: usuario con cartera activa */}
@@ -293,9 +260,8 @@ export function SandboxView({
             onClose={() => setResetModalOpen(false)}
             onResetComplete={() => {
               setResetModalOpen(false);
-              setError(null);
               setSection('portfolio');
-              setSnapshot(null);
+              applySnapshot(null);
             }}
           />
         </>

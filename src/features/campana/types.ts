@@ -62,6 +62,7 @@ export type CampaignErrorCode =
   | 'level_locked'
   | 'portfolio_not_found'
   | 'portfolio_not_active'
+  | 'active_portfolio_exists'
   | 'active_challenge_exists'
   | 'challenge_finished'
   | 'duplicate'
@@ -81,6 +82,8 @@ export interface StartCampaignLevelInput {
   levelId: CampaignHistoryLevelId | string;
   brokerId?: string;
   creationKey: string;
+  /** El usuario confirmó que se archive su partida en curso; sin esto el servidor responde 409. */
+  confirmArchive?: boolean;
 }
 
 export interface CampaignOrderInput {

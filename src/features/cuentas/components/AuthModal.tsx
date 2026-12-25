@@ -14,7 +14,15 @@ const TITLES: Record<Mode, string> = {
   reset: 'Recuperar contraseña',
 };
 
+/**
+ * El formulario solo existe mientras está abierto. Así, al cerrar sesión y volver a abrirlo no queda
+ * escrito el email ni la contraseña de quien entró antes.
+ */
 export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
+  return isOpen ? <AuthForm onClose={onClose} /> : null;
+}
+
+function AuthForm({ onClose }: Pick<AuthModalProps, 'onClose'>) {
   const auth = useAuth();
   const [mode, setMode] = useState<Mode>('login');
   const [email, setEmail] = useState('');
@@ -68,7 +76,7 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
   };
 
   return (
-    <Modal.Root isOpen={isOpen} onClose={onClose} maxWidthClass="max-w-sm">
+    <Modal.Root isOpen onClose={onClose} maxWidthClass="max-w-sm">
       <Modal.Title>{TITLES[mode]}</Modal.Title>
 
       <p className="text-xs text-slate-600 leading-relaxed">

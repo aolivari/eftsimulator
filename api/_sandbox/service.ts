@@ -14,7 +14,12 @@ import {
   deriveLedgerState,
   roundEur,
 } from '../../src/engine/sandbox/ledger.js';
-import { quoteBrokerBuy, quoteBrokerSell } from '../../src/engine/sandbox/orders.js';
+import {
+  isSameManualOrder,
+  quoteBrokerBuy,
+  quoteBrokerSell,
+} from '../../src/engine/sandbox/orders.js';
+import type { ManualOrderRequest } from '../../src/engine/sandbox/orders.js';
 import {
   TAX_ESTIMATE_NOTE,
   estimateTaxes,
@@ -1159,11 +1164,14 @@ export async function handleSandboxRequest(
     });
     const existingOps = accruedBeforeOrder.operations;
     const { ticker, idempotencyKey } = validatedOrder.value;
+    const orderRequest: ManualOrderRequest = { side: action, ...validatedOrder.value };
+    const { brokerId } = active.portfolio;
 
-    // 1. Si la clave de idempotencia ya figura en el libro, devolvemos la orden previa sin volver a operar.
+    // 1. Si la clave de idempotencia ya figura en el libro con la misma orden, la devolvemos sin volver a
+    // operar. Con otra cantidad no es un reintento: se rechaza en vez de dar por buena la anterior.
     const priorOp = existingOps.find((op) => op.idempotencyKey === idempotencyKey);
     if (priorOp) {
-      if (priorOp.type !== action || priorOp.ticker !== ticker) {
+      if (!isSameManualOrder(priorOp, orderRequest, { brokerId, operations: existingOps })) {
         return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en una operación diferente.');
       }
       const snap = await buildPortfolioSnapshot({
@@ -1268,7 +1276,10 @@ export async function handleSandboxRequest(
     }
 
     const isRaceDuplicate = appendRes.duplicates.includes(idempotencyKey) && appendRes.inserted.length === 0;
-    if (isRaceDuplicate && (persistedOp.type !== action || persistedOp.ticker !== ticker)) {
+    if (
+      isRaceDuplicate &&
+      !isSameManualOrder(persistedOp, orderRequest, { brokerId, operations: updatedOps })
+    ) {
       return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en una operación diferente.');
     }
 

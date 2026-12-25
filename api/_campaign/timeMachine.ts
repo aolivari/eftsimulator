@@ -37,7 +37,12 @@ import {
   valuePositions,
 } from '../../src/engine/sandbox/ledger.js';
 import { computePortfolioMetrics } from '../../src/engine/sandbox/metrics.js';
-import { quoteBrokerBuy, quoteBrokerSell } from '../../src/engine/sandbox/orders.js';
+import {
+  isSameManualOrder,
+  quoteBrokerBuy,
+  quoteBrokerSell,
+} from '../../src/engine/sandbox/orders.js';
+import type { ManualOrderRequest } from '../../src/engine/sandbox/orders.js';
 import {
   CAMPAIGN_ASSET_LABELS,
   CAMPAIGN_ASSET_TICKERS,
@@ -356,6 +361,13 @@ function pricesMapAtMonth(
   return map;
 }
 
+function clampSimulatedMonth(
+  portfolio: SandboxPortfolio,
+  level: CampaignHistoryLevelDefinition,
+): number {
+  return Math.max(1, Math.min(level.durationMonths, portfolio.simulatedMonth ?? 1));
+}
+
 function getLevelTickerSet(level: CampaignHistoryLevelDefinition): Set<string> {
   return new Set(level.availableAssets.map((asset) => getCampaignAssetTicker(asset.assetClass)));
 }
@@ -554,6 +566,46 @@ function planCampaignAdvanceOperations(params: {
     ...newCustodies,
   ]);
   return { newOperations, deferredCustody };
+}
+
+/**
+ * Lee el libro de una partida activa y registra las aportaciones y custodias que le falten hasta
+ * `targetMonth`. El avance reserva primero el mes y después escribe sus ingresos: si esa segunda
+ * escritura falló, se completa aquí. Las claves son deterministas, así que con el libro al día no
+ * escribe nada y repetirlo no duplica.
+ */
+async function loadAccruedCampaignOperations(params: {
+  store: SandboxStore;
+  userId: string;
+  portfolio: SandboxPortfolio;
+  level: CampaignHistoryLevelDefinition;
+  series: LevelBase100Series;
+  targetMonth: number;
+}): Promise<{ ok: true; operations: LedgerOperation[] } | CampaignHttpResult> {
+  const { store, userId, portfolio, level, series, targetMonth } = params;
+  const operations = await store.listOperations(userId, portfolio.id);
+  const { newOperations } = planCampaignAdvanceOperations({
+    portfolio,
+    level,
+    series,
+    existingOperations: operations,
+    targetMonth,
+  });
+  if (newOperations.length === 0) return { ok: true, operations };
+
+  const appendRes = await store.appendOperations({
+    userId,
+    portfolioId: portfolio.id,
+    operations: newOperations,
+  });
+  if (!appendRes.ok) {
+    return fail(
+      statusForRejection(appendRes.code),
+      (appendRes.code as CampaignErrorCode) || 'invalid_operation',
+      appendRes.reason,
+    );
+  }
+  return { ok: true, operations: await store.listOperations(userId, portfolio.id) };
 }
 
 // ─── Evaluación final y hechos objetivos (SBX-24) ───────────────────────────
@@ -758,7 +810,7 @@ function buildCampaignSnapshot(params: {
   const simulatedMonth =
     portfolio.status === 'finished'
       ? totalMonths
-      : Math.max(1, Math.min(totalMonths, portfolio.simulatedMonth ?? 1));
+      : clampSimulatedMonth(portfolio, level);
 
   const allowedTickers = getLevelTickerSet(level);
   const isKnownTicker = (t: string) => allowedTickers.has(t);
@@ -1076,14 +1128,20 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
 
     const series = buildLevelBase100Series(levelDef, dataset);
 
-    // Idempotencia: si ya existe una partida con la misma `creationKey`, se devuelve sin duplicar.
+    // Idempotencia: si ya existe esta misma partida (nivel y bróker) con esa `creationKey`, se devuelve
+    // sin duplicar.
     const existingByKey = await store.findPortfolioByCreationKey(userId, creationKey);
     if (existingByKey) {
       if (
         existingByKey.portfolio.mode !== 'campaign_history' ||
-        existingByKey.portfolio.level !== levelDef.id
+        existingByKey.portfolio.level !== levelDef.id ||
+        existingByKey.portfolio.brokerId !== brokerId
       ) {
-        return fail(409, 'duplicate', 'Esa clave de creación ya pertenece a otra partida o nivel.');
+        return fail(
+          409,
+          'duplicate',
+          'Esa clave de creación ya pertenece a otra partida, con otro nivel o bróker.',
+        );
       }
       const existingOps = await store.listOperations(userId, existingByKey.portfolio.id);
       const snap = buildCampaignSnapshot({
@@ -1108,16 +1166,22 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
       );
     }
 
-    // Archiva cualquier partida `campaign_history` activa previa antes de crear la nueva.
-    for (const record of records) {
-      if (record.portfolio.status === 'active') {
-        await store.updatePortfolio({
-          userId,
-          portfolioId: record.portfolio.id,
-          expectedStatus: 'active',
-          status: 'archived',
-        });
-      }
+    // Archivar la partida en curso es irreversible: solo se hace si la petición lo confirma.
+    const activeRecords = records.filter((record) => record.portfolio.status === 'active');
+    if (activeRecords.length > 0 && payload.confirmArchive !== true) {
+      return fail(
+        409,
+        'active_portfolio_exists',
+        'Tienes una partida en curso. Confirma que quieres archivarla antes de empezar otra.',
+      );
+    }
+    for (const record of activeRecords) {
+      await store.updatePortfolio({
+        userId,
+        portfolioId: record.portfolio.id,
+        expectedStatus: 'active',
+        status: 'archived',
+      });
     }
 
     const createdRes = await store.createPortfolio({
@@ -1207,7 +1271,21 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     }
 
     const series = buildLevelBase100Series(levelDef, dataset);
-    const ops = await store.listOperations(userId, record.portfolio.id);
+    let ops: LedgerOperation[];
+    if (record.portfolio.status === 'active') {
+      const accrued = await loadAccruedCampaignOperations({
+        store,
+        userId,
+        portfolio: record.portfolio,
+        level: levelDef,
+        series,
+        targetMonth: clampSimulatedMonth(record.portfolio, levelDef),
+      });
+      if (!('operations' in accrued)) return accrued;
+      ops = accrued.operations;
+    } else {
+      ops = await store.listOperations(userId, record.portfolio.id);
+    }
     const snap = buildCampaignSnapshot({
       portfolio: record.portfolio,
       level: levelDef,
@@ -1245,7 +1323,7 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     return fail(500, 'corrupted_ledger', 'La partida tiene un nivel histórico desconocido.');
   }
   const series = buildLevelBase100Series(levelDef, dataset);
-  const currentMonth = Math.max(1, Math.min(levelDef.durationMonths, record.portfolio.simulatedMonth ?? 1));
+  const currentMonth = clampSimulatedMonth(record.portfolio, levelDef);
 
   // ─── 4. campaign_buy / campaign_sell ───────────────────────────────────────
   if (action === 'campaign_buy' || action === 'campaign_sell') {
@@ -1258,12 +1336,29 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
 
     const { ticker } = instrument;
     const { idempotencyKey } = validated;
-    const existingOps = await store.listOperations(userId, record.portfolio.id);
+    const { brokerId } = record.portfolio;
+    const orderRequest: ManualOrderRequest = {
+      side,
+      ticker,
+      shares: validated.shares,
+      budget: validated.budget,
+    };
 
-    // Idempotencia previa: si ya existe esa clave, devolvemos la operación sin duplicar.
+    const accrued = await loadAccruedCampaignOperations({
+      store,
+      userId,
+      portfolio: record.portfolio,
+      level: levelDef,
+      series,
+      targetMonth: currentMonth,
+    });
+    if (!('operations' in accrued)) return accrued;
+    const existingOps = accrued.operations;
+
+    // Idempotencia previa: si esa clave ya registró esta misma orden, la devolvemos sin duplicar.
     const priorOp = existingOps.find((op) => op.idempotencyKey === idempotencyKey);
     if (priorOp) {
-      if (priorOp.type !== side || priorOp.ticker !== ticker) {
+      if (!isSameManualOrder(priorOp, orderRequest, { brokerId, operations: existingOps })) {
         return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en otra operación distinta.');
       }
       const snap = buildCampaignSnapshot({
@@ -1388,7 +1483,10 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
 
     const isRaceDuplicate =
       appendRes.duplicates.includes(idempotencyKey) && appendRes.inserted.length === 0;
-    if (isRaceDuplicate && (persistedOp.type !== side || persistedOp.ticker !== ticker)) {
+    if (
+      isRaceDuplicate &&
+      !isSameManualOrder(persistedOp, orderRequest, { brokerId, operations: updatedOps })
+    ) {
       return fail(409, 'duplicate', 'La clave de idempotencia ya se utilizó en otra operación distinta.');
     }
 
@@ -1453,7 +1551,14 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
       return fail(400, 'invalid_advance', 'Indica si quieres avanzar 1 o 3 meses (months: 1 | 3).');
     }
 
-    const targetMonth = Math.min(totalMonths, currentMonth + monthsStep);
+    const targetMonth = currentMonth + monthsStep;
+    if (targetMonth > totalMonths) {
+      return fail(
+        400,
+        'invalid_advance',
+        'No puedes avanzar 3 meses: quedan menos hasta el final del nivel.',
+      );
+    }
 
     // Reserva atómica de la transición de mes (`expectedStatus: 'active'` y `expectedSimulatedMonth: currentMonth`)
     // antes de insertar operaciones de meses nuevos: evita que dos `campaign_advance` simultáneos
@@ -1484,36 +1589,21 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
       );
     }
 
-    const existingOps = await store.listOperations(userId, updatedRecord.portfolio.id);
-    const planned = planCampaignAdvanceOperations({
+    const accrued = await loadAccruedCampaignOperations({
+      store,
+      userId,
       portfolio: updatedRecord.portfolio,
       level: levelDef,
       series,
-      existingOperations: existingOps,
       targetMonth,
     });
+    if (!('operations' in accrued)) return accrued;
 
-    if (planned.newOperations.length > 0) {
-      const appendRes = await store.appendOperations({
-        userId,
-        portfolioId: updatedRecord.portfolio.id,
-        operations: planned.newOperations,
-      });
-      if (!appendRes.ok) {
-        return fail(
-          statusForRejection(appendRes.code),
-          (appendRes.code as CampaignErrorCode) || 'invalid_operation',
-          appendRes.reason,
-        );
-      }
-    }
-
-    const updatedOps = await store.listOperations(userId, updatedRecord.portfolio.id);
     const snap = buildCampaignSnapshot({
       portfolio: updatedRecord.portfolio,
       level: levelDef,
       series,
-      operations: updatedOps,
+      operations: accrued.operations,
       nowIso,
     });
     if (!('snapshot' in snap)) return snap;
@@ -1528,8 +1618,9 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     };
   }
 
-  // Caso B: ya está en `totalMonths` y pide `finish: true` o intenta avanzar -> cerrar y puntuar.
-  if (!wantsFinish && monthsStep === null) {
+  // Caso B: ya está en `totalMonths` -> solo `finish: true` cierra y puntúa. El cierre es irreversible,
+  // así que un avance de más se rechaza en lugar de interpretarse como cierre.
+  if (!wantsFinish) {
     return fail(
       400,
       'invalid_advance',
@@ -1537,29 +1628,15 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
     );
   }
 
-  const existingOps = await store.listOperations(userId, record.portfolio.id);
-  const safetyAccrual = planCampaignAdvanceOperations({
+  const accruedBeforeFinish = await loadAccruedCampaignOperations({
+    store,
+    userId,
     portfolio: record.portfolio,
     level: levelDef,
     series,
-    existingOperations: existingOps,
     targetMonth: totalMonths,
   });
-
-  if (safetyAccrual.newOperations.length > 0) {
-    const appendRes = await store.appendOperations({
-      userId,
-      portfolioId: record.portfolio.id,
-      operations: safetyAccrual.newOperations,
-    });
-    if (!appendRes.ok) {
-      return fail(
-        statusForRejection(appendRes.code),
-        (appendRes.code as CampaignErrorCode) || 'invalid_operation',
-        appendRes.reason,
-      );
-    }
-  }
+  if (!('operations' in accruedBeforeFinish)) return accruedBeforeFinish;
 
   // Cierre condicional atómico (`expectedStatus: 'active'`): una vez `status = 'finished'`, ninguna
   // orden concurrente puede añadirse en `sandbox_append_operations` y un segundo `finish` simultáneo
