@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 
 interface TabsContextValue {
   value: string;
@@ -7,17 +7,42 @@ interface TabsContextValue {
 
 const TabsContext = createContext<TabsContextValue | null>(null);
 
+/**
+ * Abre cada pantalla por su principio. Cuando `screen` cambia, o cuando aparece el bloque, la página
+ * vuelve al inicio del bloque si ha quedado por encima de la ventana: sin esto se quedaría a la altura
+ * del botón pulsado y la pantalla nueva aparecería empezada.
+ *
+ * Va al bloque y no arriba del todo porque en móvil la cabecera y el aviso legal llenan la ventana. Si
+ * el principio ya se ve, no mueve nada, y refrescar los datos de la misma pantalla tampoco.
+ */
+export function useOpenFromTop(screen: string, blockId: string): void {
+  useLayoutEffect(() => {
+    const block = document.getElementById(blockId);
+    if (!block || block.getBoundingClientRect().top >= 0) return;
+    // `instant`: index.css pone `scroll-behavior: smooth` y se vería la pantalla nueva desplazándose.
+    block.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }, [screen, blockId]);
+}
+
 export interface TabsRootProps {
+  id?: string;
   value: string;
   onValueChange: (next: string) => void;
   className?: string;
   children: React.ReactNode;
 }
 
-function Root({ value, onValueChange, className = '', children }: TabsRootProps) {
+function Root({ id, value, onValueChange, className = '', children }: TabsRootProps) {
+  const autoId = useId();
+  const rootId = id ?? autoId;
+  // Un botón del contenido también puede cambiar de pestaña: la nueva se abre por su principio
+  useOpenFromTop(value, rootId);
+
   return (
     <TabsContext.Provider value={{ value, onValueChange }}>
-      <div className={className}>{children}</div>
+      <div id={rootId} className={`scroll-mt-3 ${className}`}>
+        {children}
+      </div>
     </TabsContext.Provider>
   );
 }
