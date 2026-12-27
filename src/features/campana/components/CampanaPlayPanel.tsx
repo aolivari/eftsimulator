@@ -36,7 +36,7 @@ import {
   type SandboxOrderPreview,
   type SandboxOrderSide,
 } from '../../../shared/ui';
-import { NUMBER_LOCALE, formatCurrency, formatPercent } from '../../../shared/utils';
+import { NUMBER_LOCALE, formatCurrency, formatPercent, parseOrderAmount } from '../../../shared/utils';
 import { SHARES_DECIMALS } from '../../../types';
 import type { CampaignAssetSnapshot, LedgerOperation } from '../../../types';
 import { CAMPANA_GLOSSARY_ITEMS, CAMPANA_HELP } from '../constants/helpTexts';
@@ -119,14 +119,6 @@ function resultToneOnLight(value: number): string {
   if (clean > 0) return 'text-emerald-700';
   if (clean < 0) return 'text-rose-700';
   return 'text-slate-500';
-}
-
-function parseDecimalInput(raw: string): number | null {
-  const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
-  if (!cleaned) return null;
-  if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
-  const parsed = Number(cleaned);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function generateOrderIdempotencyKey(): string {
@@ -320,8 +312,8 @@ export function CampanaPlayPanel({
     if (side === 'buy') {
       const trimmed = rawAmount.trim();
       if (!trimmed) return null;
-      const parsed = parseDecimalInput(trimmed);
-      if (parsed === null || parsed <= 0) {
+      const parsed = parseOrderAmount(trimmed);
+      if (parsed === null) {
         return {
           ok: false,
           reason:
@@ -382,8 +374,8 @@ export function CampanaPlayPanel({
 
     const trimmed = rawAmount.trim();
     if (!trimmed) return null;
-    const parsed = parseDecimalInput(trimmed);
-    if (parsed === null || parsed <= 0) {
+    const parsed = parseOrderAmount(trimmed);
+    if (parsed === null) {
       return {
         ok: false,
         reason: 'Introduce un número válido de participaciones mayor que 0.',
@@ -545,8 +537,8 @@ export function CampanaPlayPanel({
     }
 
     const isSellAllOrder = side === 'sell' && sellAll;
-    const parsed = isSellAllOrder ? null : parseDecimalInput(rawAmount);
-    if (!isSellAllOrder && (parsed === null || parsed <= 0)) return;
+    const parsed = isSellAllOrder ? null : parseOrderAmount(rawAmount);
+    if (!isSellAllOrder && parsed === null) return;
 
     if (!idempotencyRef.current || idempotencyRef.current.signature !== draftSignature) {
       idempotencyRef.current = {

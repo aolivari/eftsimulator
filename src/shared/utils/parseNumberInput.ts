@@ -63,3 +63,17 @@ export function clampNumberInput(
   const parsed = parseNumberInput(text, { decimals, allowThousands: max >= 1000 });
   return parsed.ok ? Math.min(max, Math.max(min, parsed.value)) : null;
 }
+
+/**
+ * Lee la cantidad de una orden (euros o participaciones) mientras se teclea, con las reglas de
+ * `parseNumberInput`. `null` si no es un número mayor que 0.
+ *
+ * `1.250` son 1250 también en participaciones, aunque admitan 4 decimales. A quien quería 1,25 casi
+ * siempre le faltará efectivo o participaciones, y la orden se rechaza. Al revés, saldría mil veces
+ * más pequeña sin avisar, y el libro de operaciones no se puede corregir.
+ */
+export function parseOrderAmount(raw: string): number | null {
+  // Los espacios también separan miles: `1 000`.
+  const parsed = parseNumberInput(raw.replace(/\s+/g, ''));
+  return parsed.ok && parsed.value > 0 ? parsed.value : null;
+}
