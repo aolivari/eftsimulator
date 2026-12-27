@@ -42,6 +42,7 @@ export { accountScopeKey, createRequestGuard, type RequestGuard } from './accoun
 export {
   clampNumberInput,
   parseNumberInput,
+  parseOrderAmount,
   type NumberInputIssue,
   type ParsedNumberInput,
   type ParseNumberInputOptions,

@@ -63,7 +63,7 @@ src/
       hooks/                 useDebouncedValue, useInView
       index.ts               ÚNICO punto de entrada de la UI compartida
     lib/                     Clientes configurados (supabase.ts, marketData.ts) e index.ts
-    utils/                   Funciones puras genéricas (formatCurrency, formatPercent, formatDateShort, parseNumberInput, clampNumberInput) y cambio de cuenta (accountScopeKey, createRequestGuard)
+    utils/                   Funciones puras genéricas (formatCurrency, formatPercent, formatDateShort, parseNumberInput, clampNumberInput, parseOrderAmount) y cambio de cuenta (accountScopeKey, createRequestGuard)
   engine/                    Lógica pura, sin React. Aquí van los cálculos.
     simulation.ts            runSimulation(): proyección trimestral con rentabilidad fija para CADA bróker.
     monteCarlo.ts            runMonteCarlo(): bootstrap de trimestres históricos + estrés.
@@ -181,7 +181,8 @@ En [`src/app/ETFSimulator.tsx`](src/app/ETFSimulator.tsx), la navegación usa `<
   - Dentro de `monteCarlo.ts` y en `MonteCarloResult`, las rentabilidades y probabilidades son **fracciones**: `0.07`, y `probLoss` de 0 a 1.
 - **Pesos de cartera**: `initialWeight` reparte el capital inicial y `recurringWeight` las aportaciones. Si faltan, se usa `weight` (`e.recurringWeight ?? e.weight`).
 - **Clase de activo** (`AssetClass`): decide qué factor de ciclo y qué índice de relleno usa cada ETF. Ver la trampa 6 sobre qué pasa si falta.
-- **Campos numéricos**: siempre `BufferedNumberInput`, nunca `<input type="number">`: en un navegador en español entrega `10.000` como vacío a medio escribir, y su `min` no impide teclear un negativo. El punto separa miles (`1.250` es 1250), salvo en los campos con `max` por debajo de 1000 (porcentajes, años), donde es decimal (`7.125` es 7,125). Se confirma al salir, y solo si se ha escrito algo.
+- **Campos numéricos**: siempre `BufferedNumberInput`, salvo la cantidad de una orden (punto siguiente), y nunca `<input type="number">`: en un navegador en español entrega `10.000` como vacío a medio escribir, y su `min` no impide teclear un negativo. El punto separa miles (`1.250` es 1250), salvo en los campos con `max` por debajo de 1000 (porcentajes, años), donde es decimal (`7.125` es 7,125). Se confirma al salir, y solo si se ha escrito algo.
+- **Cantidad de una orden**: en las tres fichas de compra y venta (sandbox, máquina del tiempo y retos en vivo) es un campo de texto que recalcula el resumen con cada tecla. Se lee con `parseOrderAmount`, en la vista previa y al enviar. También en participaciones `1.250` son 1250; una y cuarto se escribe `1,25`.
 - **Estilos**: Tailwind con los tokens de la sección [Sistema visual](#sistema-visual-colores-tipografía-y-reglas). Léela antes de tocar cualquier color. En inputs se usa `text-base sm:text-sm` para evitar el zoom en iOS. La web es solo en modo claro.
 - **Gráficos**: Recharts (`ComposedChart`/`AreaChart`), con los colores de [Sistema visual](#sistema-visual-colores-tipografía-y-reglas). Los ejes formatean en `k`.
 - **Tipos nuevos** → en `src/types/index.ts`, o en `src/types/sandbox.ts` / `holdings.ts` si son del sandbox o de la composición (se reexportan desde `index.ts`). **Lógica nueva** → en `src/engine/` (pura y sin React), no dentro de los componentes.

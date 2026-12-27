@@ -10,7 +10,7 @@ import {
 } from '../../src/features/sandbox/constants/createLimits.ts';
 import { accountScopeKey, createRequestGuard } from '../../src/shared/utils/accountScope.ts';
 import type { RequestGuard } from '../../src/shared/utils/accountScope.ts';
-import { clampNumberInput, parseNumberInput } from '../../src/shared/utils/parseNumberInput.ts';
+import { clampNumberInput, parseNumberInput, parseOrderAmount } from '../../src/shared/utils/parseNumberInput.ts';
 import type { ParseNumberInputOptions } from '../../src/shared/utils/parseNumberInput.ts';
 
 const readSource = (path: string): string =>
@@ -215,5 +215,68 @@ describe('Cambio de cuenta sin recargar', () => {
       load(guardB, later('respuesta nueva', 1)),
     ]);
     assert.deepEqual(shown, ['cartera de B', 'respuesta nueva']);
+  });
+});
+
+describe('Fichas de órdenes: cantidad escrita a mano', () => {
+  const check = (cases: Array<[string, number | null]>) => {
+    for (const [raw, amount] of cases) assert.equal(parseOrderAmount(raw), amount, `«${raw}»`);
+  };
+
+  it('en un importe, el punto separa miles y la coma, decimales', () => {
+    check([
+      ['1.000', 1000],
+      ['1.234,56', 1234.56],
+      ['1.000.000,5', 1_000_000.5],
+      ['1000', 1000],
+      ['1234,56', 1234.56],
+      ['1234.56', 1234.56],
+    ]);
+  });
+
+  it('en participaciones, 1.250 también son 1250 y no se pierde ningún decimal', () => {
+    check([
+      ['1.250', 1250],
+      ['1.250,1234', 1250.1234],
+      ['1,25', 1.25],
+      ['1.25', 1.25],
+      ['2,5000', 2.5],
+      ['2.5000', 2.5],
+      ['0,0001', 0.0001],
+      // Con un 0 delante no puede ser de miles.
+      ['0.125', 0.125],
+      // No se redondea: el quinto decimal lo rechaza el libro, con su motivo.
+      ['1,23456', 1.23456],
+    ]);
+  });
+
+  it('los espacios interiores se siguen admitiendo', () => {
+    check([['1 000', 1000], [' 1 234,56 ', 1234.56], ['1\u00a0000', 1000]]);
+  });
+
+  it('vacío, cero, negativo o lo que no es un número no preparan ninguna orden', () => {
+    for (const raw of ['', '   ', '0', '0,00', '-5', '-1.000', 'abc', '1.000 €', '1e5', '1.2.3', '1,000,000', '1.', '-']) {
+      assert.equal(parseOrderAmount(raw), null, `«${raw}»`);
+    }
+  });
+
+  it('lo que escriben los botones de la ficha se lee tal cual', () => {
+    for (const preset of [300, 500, 1_000, 2_500, 5_000]) assert.equal(parseOrderAmount(String(preset)), preset);
+    // «Toda la posición» usa coma decimal y no pone puntos de miles.
+    for (const held of [0.0001, 1.125, 7.5412, 12, 1250, 1234.5678]) {
+      assert.equal(parseOrderAmount(String(held).replace('.', ',')), held);
+    }
+  });
+
+  it('las tres fichas leen igual lo que se ve (compra y venta) y lo que se envía', () => {
+    for (const path of [
+      'src/features/sandbox/components/SandboxMarketPanel.tsx',
+      'src/features/campana/components/CampanaPlayPanel.tsx',
+      'src/features/campana/components/CampanaLivePanel.tsx',
+    ]) {
+      const source = readSource(path);
+      assert.equal(source.split('parseOrderAmount(').length - 1, 3, path);
+      assert.doesNotMatch(source, /replace\(',', '\.'\)|parseFloat\(|Number\(raw/, path);
+    }
   });
 });
