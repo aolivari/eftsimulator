@@ -723,6 +723,7 @@ Inventario completo de textos con implicación legal, notas fiscales, avisos de 
 Cada agente añade una entrada al terminar su parte, o al bloquearse. Entradas nuevas arriba.
 
 ### 2026-12-27 · Nombre de la clase en los avisos de la partida · opus · en revisión
+- PR: [#75](https://github.com/aolivari/eftsimulator/pull/75).
 - Hecho: al vender de más en la máquina del tiempo, el aviso decía "Solo tienes 9,988 participaciones de CMP_GLOBAL_EQUITY…"; ahora dice "…de Bolsa mundial…", en la vista previa y en la respuesta del servidor. Tampoco enseñan ya el código los avisos de un libro inconsistente ni los de un instrumento desconocido. Cierra el pendiente de la PR #74.
 - Verificado, con `master` ya integrado (#74): `test:sandbox` (239/239, 5 nuevos), `test:ui` (22/22), `test:holdings` (9/9), `test:pipeline` (5/5), `npx tsc -b`, tipos de `api/`, `npm run lint` y `npm run build`. En el navegador, la vista previa y la respuesta del servidor en la partida a 320 y 1280 px, y en el sandbox y un reto en vivo a 1280 px. Se usó el código real de `api/`, con la sesión, la base de datos y los precios simulados en local. No se ha probado en un teléfono real, ni contra Supabase ni en producción.
 - Decisiones que afectan a otras historias: actualizados los contratos SBX-03, 21 y 23. El libro recibe el nombre por `options.tickerLabel`, igual que recibe el catálogo por `isKnownTicker`, para no conocer la campaña. En el sandbox y en los retos en vivo los avisos quedan igual, con el ticker real (`VWCE`); un test lo comprueba. Sin cambios en `supabase/schema.sql`.
