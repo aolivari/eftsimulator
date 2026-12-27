@@ -3,7 +3,7 @@
 // Ejecutar con: npm run test:ui
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import {
   INITIAL_CAPITAL_LIMITS,
   MONTHLY_CONTRIBUTION_LIMITS,
@@ -11,7 +11,8 @@ import {
 import { parseOrderAmount } from '../../src/shared/utils/parseNumberInput.ts';
 import { accountScopeKey, createRequestGuard } from '../../src/shared/utils/accountScope.ts';
 import type { RequestGuard } from '../../src/shared/utils/accountScope.ts';
-import { parseNumberInput } from '../../src/shared/utils/parseNumberInput.ts';
+import { clampNumberInput, parseNumberInput } from '../../src/shared/utils/parseNumberInput.ts';
+import type { ParseNumberInputOptions } from '../../src/shared/utils/parseNumberInput.ts';
 
 const readSource = (path: string): string =>
   readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
@@ -75,6 +76,96 @@ describe('Alta del sandbox: importes escritos a mano (B5)', () => {
     for (const input of inputs) assert.match(input, /invalidMode="reject"/);
     assert.match(inputs[0], /\{\.\.\.INITIAL_CAPITAL_LIMITS\}/);
     assert.match(inputs[1], /\{\.\.\.MONTHLY_CONTRIBUTION_LIMITS\}/);
+  });
+});
+
+describe('Calculadoras: lo escrito a mano se ajusta al rango en silencio', () => {
+  // Los límites de cada campo, tal como los pasan Resumen, Cartera de ETFs y Casos y valor.
+  const AMOUNT = { min: 0, decimals: 2 };
+  const PRICE = { min: 0.01 };
+  const YEARS = { min: 1, max: 50, decimals: 0 };
+  const PLAN_RETURN = { min: 0, max: 30, decimals: 2 };
+  const ETF_RETURN = { min: -50, max: 100, decimals: 1 };
+  const WEIGHT = { min: 0, max: 100, decimals: 1 };
+
+  const check = (limits: ParseNumberInputOptions, cases: Array<[string, number | null]>) => {
+    for (const [raw, value] of cases) {
+      assert.equal(clampNumberInput(raw, limits), value, `«${raw}» en ${JSON.stringify(limits)}`);
+    }
+  };
+
+  it('el punto separa miles en importes y cotizaciones', () => {
+    check(AMOUNT, [
+      ['10.000', 10_000],
+      [' 10.000 ', 10_000],
+      ['1.250', 1250],
+      ['1.234,56', 1234.56],
+      ['1.000.000', 1_000_000],
+      ['10000', 10_000],
+    ]);
+    check(PRICE, [['1.250', 1250], ['1.250,5', 1250.5], ['0.125', 0.125]]);
+  });
+
+  it('la coma y el punto valen como decimales', () => {
+    check(AMOUNT, [['1234,56', 1234.56], ['1234.56', 1234.56], ['99,999', 100]]);
+    check(PLAN_RETURN, [['7,5', 7.5], ['7.5', 7.5]]);
+  });
+
+  it('con tres decimales, el punto de un porcentaje no son miles', () => {
+    check(PLAN_RETURN, [['7.125', 7.13], ['7,125', 7.13], ['1.234', 1.23]]);
+    check(WEIGHT, [['33.333', 33.3], ['33,333', 33.3]]);
+    check(ETF_RETURN, [['-7.125', -7.1]]);
+    // El plazo tampoco llega a 1.000; la cotización sí, y ahí mandan los miles.
+    check(YEARS, [['10.000', 10]]);
+    check(PRICE, [['7.125', 7125]]);
+    assert.deepEqual(parseNumberInput('7.125', { allowThousands: false }), { ok: true, value: 7.125 });
+    assert.deepEqual(parseNumberInput('7.125'), { ok: true, value: 7125 });
+  });
+
+  it('un negativo se queda en el mínimo, salvo donde el campo los admite', () => {
+    check(AMOUNT, [['-2000', 0], ['-2.000', 0], ['-0,01', 0]]);
+    check(PLAN_RETURN, [['-7,5', 0]]);
+    check(YEARS, [['-10', 1]]);
+    check(ETF_RETURN, [['-7,5', -7.5], ['-80', -50]]);
+  });
+
+  it('un campo vacío cuenta como 0 y, como lo que se pasa, se ajusta al rango', () => {
+    check(AMOUNT, [['', 0], ['   ', 0]]);
+    check(PRICE, [['', 0.01], ['0', 0.01]]);
+    check(YEARS, [['', 1], ['0', 1], ['80', 50], ['12,6', 13], ['50,4', 50]]);
+    check(PLAN_RETURN, [['', 0], ['45', 30], ['30,004', 30]]);
+  });
+
+  it('lo que no es un número devuelve null, para volver al último valor', () => {
+    check(AMOUNT, [
+      ['abc', null],
+      ['12abc', null],
+      ['300 €', null],
+      ['1e5', null],
+      ['10 000', null],
+      ['1,000,000', null],
+      ['-', null],
+      ['.', null],
+      [',', null],
+      ['-,', null],
+    ]);
+    // Aquí un punto y una coma a la vez no pueden ser un porcentaje.
+    check(PLAN_RETURN, [['1.234,56', null]]);
+  });
+
+  it('un separador a medio escribir no descarta el número', () => {
+    check(AMOUNT, [['10.', 10], ['10,', 10], ['10.000,', 10_000], [',5', 0.5], ['.5', 0.5]]);
+    check(ETF_RETURN, [['7,', 7], ['-,5', -0.5]]);
+  });
+
+  it('ningún campo de la web usa type="number"', () => {
+    // En un navegador en español entrega «10.000» vacío a medio escribir, y su `min` no frena un «-».
+    const root = new URL('../../src/', import.meta.url);
+    const components = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((path) => path.endsWith('.tsx'));
+    assert.ok(components.length > 0);
+    for (const path of components) {
+      assert.doesNotMatch(readFileSync(new URL(path.replaceAll('\\', '/'), root), 'utf8'), /type=["'{]+number/, path);
+    }
   });
 });
 

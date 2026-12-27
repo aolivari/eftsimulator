@@ -112,8 +112,22 @@ input[type='range']::-moz-range-thumb {
 }
 
 /* ─── Recharts tooltip fix ─────────────────────────────────────────── */
+/* Si el recuadro no cabe junto al cursor, Recharts lo pega al eje. Más ancho que la zona de dibujo se
+   saldría de la tarjeta por la derecha, donde van los importes: en móvil se estrecha y son las
+   etiquetas las que bajan de línea. 5rem cubre el eje más ancho (78 px). */
 .recharts-tooltip-wrapper {
   outline: none !important;
+  max-width: calc(100% - 5rem);
+}
+
+.recharts-default-tooltip {
+  white-space: normal !important;
+}
+
+/* Aquí mide Recharts las etiquetas de los ejes para repartirlas. Con la letra de la página las creería
+   más estrechas de lo que son: se tocarían entre ellas y la última saldría cortada. */
+#recharts_measurement_span {
+  font-family: var(--font-figures);
 }
 
 /* ─── Table hover animation ────────────────────────────────────────── */

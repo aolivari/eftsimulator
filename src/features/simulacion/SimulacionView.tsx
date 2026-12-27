@@ -61,7 +61,7 @@ export function SimulacionView({
 
   return (
     <ViewTemplate.Root id="simulacion-view">
-      <div className="stagger grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="stagger grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
         {planBroker && bestBroker && worstBroker && (
           <div id="simulacion-metrics" className="min-w-0 lg:col-start-1 lg:row-start-1">
             <MetricsCards

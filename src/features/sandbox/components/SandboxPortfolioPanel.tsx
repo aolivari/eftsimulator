@@ -73,10 +73,11 @@ function formatShares(value: number): string {
   });
 }
 
+/** `23 dic 2026, 17:35`. Si no cabe en una línea baja la hora; la fecha no se parte. */
 function formatDateTime(iso: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
-  return PRICE_DATE_FORMAT.format(parsed);
+  return PRICE_DATE_FORMAT.format(parsed).replace(/ (?=.*,)/g, '\u00a0');
 }
 
 function formatDateOnly(iso: string): string {
@@ -399,11 +400,11 @@ export function SandboxPortfolioPanel({
                 <thead className="border-y border-slate-200 text-xs text-slate-600">
                   <tr>
                     <th className="px-5 py-2.5 font-normal sm:px-6">ETF</th>
-                    <th className="px-3 py-2.5 text-right font-normal">Participaciones</th>
-                    <th className="px-3 py-2.5 text-right font-normal">Precio medio</th>
-                    <th className="px-3 py-2.5 text-right font-normal">Precio actual</th>
-                    <th className="px-3 py-2.5 font-normal">Fecha del precio</th>
-                    <th className="px-3 py-2.5 text-right font-normal">Valor</th>
+                    <th className="px-2 xl:px-3 py-2.5 text-right font-normal">Participaciones</th>
+                    <th className="px-2 xl:px-3 py-2.5 text-right font-normal">Precio medio</th>
+                    <th className="px-2 xl:px-3 py-2.5 text-right font-normal">Precio actual</th>
+                    <th className="px-2 xl:px-3 py-2.5 font-normal">Fecha del precio</th>
+                    <th className="px-2 xl:px-3 py-2.5 text-right font-normal">Valor</th>
                     <th className="px-5 py-2.5 text-right font-normal sm:px-6">Resultado</th>
                   </tr>
                 </thead>
@@ -417,16 +418,16 @@ export function SandboxPortfolioPanel({
                         </div>
                         <p className="mt-0.5 max-w-xs text-xs text-slate-600 leading-snug">{name}</p>
                       </td>
-                      <td className="num px-3 py-3.5 text-right align-top text-slate-900">
+                      <td className="num px-2 xl:px-3 py-3.5 text-right align-top text-slate-900">
                         {formatShares(pos.shares)}
                       </td>
-                      <td className="num px-3 py-3.5 text-right align-top text-slate-900">
+                      <td className="num px-2 xl:px-3 py-3.5 text-right align-top text-slate-900">
                         {formatPriceEur(avgPrice)} €
                       </td>
-                      <td className="num px-3 py-3.5 text-right align-top text-slate-900">
+                      <td className="num px-2 xl:px-3 py-3.5 text-right align-top text-slate-900">
                         {quote ? `${formatPriceEur(quote.price)} €` : '—'}
                       </td>
-                      <td className="px-3 py-3.5 align-top text-xs text-slate-600">
+                      <td className="px-2 xl:px-3 py-3.5 align-top text-xs text-slate-600">
                         {quote ? (
                           <div>
                             <p className="text-slate-900">{formatDateTime(quote.priceAsOf)}</p>
@@ -438,7 +439,7 @@ export function SandboxPortfolioPanel({
                           <span className="text-amber-800">Sin cotización en vivo</span>
                         )}
                       </td>
-                      <td className="num px-3 py-3.5 text-right align-top font-semibold text-slate-900">
+                      <td className="num px-2 xl:px-3 py-3.5 text-right align-top font-semibold text-slate-900">
                         {formatEur(marketValue)} €
                       </td>
                       <td className="px-5 py-3.5 text-right align-top sm:px-6">

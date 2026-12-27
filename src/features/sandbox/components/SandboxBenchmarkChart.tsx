@@ -155,50 +155,51 @@ function ComparisonTooltip({ active, payload }: ComparisonTooltipProps) {
   const diffPct = point.benchmarkValue > 0 ? (diffEur / point.benchmarkValue) * 100 : 0;
 
   return (
-    <div className="rounded-md border border-slate-200 bg-white p-3 shadow-md text-xs space-y-2 min-w-[230px]">
+    <div className="rounded-md border border-slate-200 bg-white p-3 shadow-md text-xs space-y-2 sm:min-w-[230px]">
       <p className="font-semibold text-slate-900 border-b border-slate-100 pb-1.5">
         {formatUtcDay(point.date, TOOLTIP_DATE_FORMAT)}
       </p>
 
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <span className="flex items-center gap-1.5 text-slate-700">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#1d5fbf]" aria-hidden="true" />
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#1d5fbf]" aria-hidden="true" />
             Tu cartera
           </span>
-          <span className="num font-semibold text-slate-900">
+          <span className="num ml-auto font-semibold text-slate-900">
             {formatCurrency(point.portfolioValue, 2)} €
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <span className="flex items-center gap-1.5 text-slate-600">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#8a8a8a]" aria-hidden="true" />
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#8a8a8a]" aria-hidden="true" />
             Plan automático (VWCE)
           </span>
-          <span className="num font-medium text-slate-900">
+          <span className="num ml-auto font-medium text-slate-900">
             {formatCurrency(point.benchmarkValue, 2)} €
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <span className="flex items-center gap-1.5 text-slate-600">
             <span
-              className="inline-block w-3 border-t-2 border-dashed border-[#141414]"
+              className="inline-block w-3 shrink-0 border-t-2 border-dashed border-[#141414]"
               aria-hidden="true"
             />
             Capital aportado
           </span>
-          <span className="num text-slate-900">
+          <span className="num ml-auto text-slate-900">
             {formatCurrency(point.totalDeposited, 2)} €
           </span>
         </div>
       </div>
 
-      <div className="border-t border-slate-100 pt-1.5 flex items-center justify-between gap-4">
+      <div className="border-t border-slate-100 pt-1.5 flex flex-wrap items-center justify-between gap-x-4">
         <span className="text-slate-600">Diferencia frente al plan</span>
-        <span className={`num font-semibold ${resultToneOnLight(diffEur)}`}>
-          {formatSignedEur(diffEur)} ({formatSignedPct(diffPct)})
+        <span className={`ml-auto text-right font-semibold ${resultToneOnLight(diffEur)}`}>
+          <span className="num">{formatSignedEur(diffEur)}</span>{' '}
+          <span className="num">({formatSignedPct(diffPct)})</span>
         </span>
       </div>
     </div>

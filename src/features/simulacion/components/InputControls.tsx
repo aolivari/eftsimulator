@@ -1,12 +1,15 @@
 import type { ReactNode } from 'react';
 import { BROKER_CONFIGS } from '../../../data/brokers';
+import { BufferedNumberInput } from '../../../shared/ui';
 import type { InputControlsProps } from '../types';
 
 // Brókers que se pueden elegir: el escenario de ING inactivo no es un bróker, es una penalización
 const PLAN_BROKERS = BROKER_CONFIGS.filter((b) => b.id !== 'ing_inactive');
 
 const NUMBER_INPUT =
-  'num w-24 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-right text-base sm:text-sm text-slate-900 focus:outline-none focus:border-slate-900 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
+  'num w-24 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-right text-base sm:text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-slate-900';
+// El botón de confirmar va sobre la esquina del campo: en línea lo empujaría, con su etiqueta, al teclear
+const NUMBER_INPUT_WRAPPER = '[&>button]:absolute [&>button]:-right-2 [&>button]:-top-2';
 
 interface SliderFieldProps {
   id: string;
@@ -16,33 +19,34 @@ interface SliderFieldProps {
   min: number;
   max: number;
   step: number;
-  inputMin?: number;
-  inputMax?: number;
+  inputMax?: number; // tope del campo escrito, si no es el del deslizador
+  allowDecimals?: boolean;
   hint?: ReactNode;
   onChange: (value: number) => void;
 }
 
 // Una fila del panel: etiqueta a la izquierda, cifra editable a la derecha y el deslizador debajo
-function SliderField({ id, label, unit, value, min, max, step, inputMin, inputMax, hint, onChange }: SliderFieldProps) {
+function SliderField({ id, label, unit, value, min, max, step, inputMax, allowDecimals, hint, onChange }: SliderFieldProps) {
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-3">
         <label htmlFor={id} className="text-sm text-slate-700">
           {label}
         </label>
-        <span className="flex items-center gap-1.5">
-          <input
+        <div className="flex items-center gap-1.5">
+          <BufferedNumberInput
             id={id}
-            type="number"
-            min={inputMin ?? min}
-            max={inputMax}
-            step={step}
             value={value}
-            onChange={(e) => onChange(Number(e.target.value))}
+            onCommit={onChange}
+            min={min}
+            max={inputMax}
+            decimals={2}
+            allowDecimals={allowDecimals}
             className={NUMBER_INPUT}
+            wrapperClassName={NUMBER_INPUT_WRAPPER}
           />
           <span className="w-11 text-xs text-slate-600">{unit}</span>
-        </span>
+        </div>
       </div>
       <input
         type="range"
@@ -51,7 +55,11 @@ function SliderField({ id, label, unit, value, min, max, step, inputMin, inputMa
         max={max}
         step={step}
         value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
+        onChange={(e) => {
+          // Con el dedo, mover el deslizador no quita el foco del campo, que lo pisaría al confirmarse después
+          document.getElementById(id)?.blur();
+          onChange(Number(e.target.value));
+        }}
         className="cursor-pointer"
       />
       {hint && <p className="text-xs text-slate-600">{hint}</p>}
@@ -147,8 +155,8 @@ export function InputControls({ params, onChange, recalculating = false }: Input
           min={1}
           max={50}
           step={1}
-          inputMin={1}
           inputMax={50}
+          allowDecimals={false}
           onChange={(v) => onChange({ years: v })}
         />
 
@@ -197,14 +205,15 @@ export function InputControls({ params, onChange, recalculating = false }: Input
             </label>
           </dt>
           <dd>
-            <input
+            <BufferedNumberInput
               id="etf-count"
-              type="number"
+              value={params.etfCount}
+              onCommit={(v) => onChange({ etfCount: v })}
               min={1}
               max={10}
-              value={params.etfCount}
-              onChange={(e) => onChange({ etfCount: Number(e.target.value) })}
+              allowDecimals={false}
               className={NUMBER_INPUT.replace('w-24', 'w-16')}
+              wrapperClassName={NUMBER_INPUT_WRAPPER}
             />
           </dd>
         </div>

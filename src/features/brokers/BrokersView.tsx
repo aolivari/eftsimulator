@@ -42,9 +42,9 @@ export function BrokersView({ results, years, planBrokerId }: BrokersViewProps) 
         <div className="border-t border-[#262626] px-5 py-5 sm:border-l sm:border-t-0 sm:px-6">
           <p className="text-sm text-white/60">Más caro</p>
           <p className="mt-1 text-base font-medium">{worst.name}</p>
-          <p className="num mt-1 text-sm text-white/80">
-            {euros(worst.finalBalance)}{' '}
-            <span className="text-[#ff8a80]">−{euros(gap)}</span>
+          <p className="mt-1 text-sm text-white/80">
+            <span className="num">{euros(worst.finalBalance)}</span>{' '}
+            <span className="num text-[#ff8a80]">−{euros(gap)}</span>
           </p>
         </div>
       </section>
