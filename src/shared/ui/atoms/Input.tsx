@@ -52,7 +52,7 @@ export interface BufferedNumberInputProps {
   describedBy?: string;
 }
 
-/** Con coma decimal, como el resto de cifras. Sin puntos de miles: al confirmar se leerían como decimales. */
+/** Con coma decimal, como el resto de cifras. Sin puntos de miles: al borrar una cifra, `10.000` sería `10.00`, o sea 10. */
 function formatNumberValue(v: number, decimals = 2): string {
   if (v === 0) return '';
   return Number(v.toFixed(decimals)).toString().replace('.', ',');
