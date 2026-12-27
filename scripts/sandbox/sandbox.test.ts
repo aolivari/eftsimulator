@@ -7765,3 +7765,153 @@ describe('QA de diciembre de 2026 · Dividendo publicado después de vender', ()
     assert.equal(rebought.state.totalDividendsNet, 4.05);
   });
 });
+
+// ─── Avisos de la máquina del tiempo: el nombre de la clase, nunca su código ─
+
+describe('Avisos de la máquina del tiempo · nombre de la clase de activo', () => {
+  const HELD = 10;
+  const ASKED = 12.5;
+
+  /** Partida en el mes 1 con sus instrumentos tal como los recibe la pantalla (código y nombre). */
+  async function startGame(key: string) {
+    const mem = sbx28_createCampaignStore({ 'tok-a': 'user-a' });
+    const portfolioId = await sbx28_startCampaign(mem.store, 'tok-a', key);
+    const read = () => sbx28_advanceTo(mem.store, 'tok-a', portfolioId, 1);
+    let orders = 0;
+    const order = (action: 'campaign_buy' | 'campaign_sell', extra: Record<string, unknown>) =>
+      sbx21_callApi(mem.store, 'POST', 'tok-a', {
+        action,
+        portfolioId,
+        idempotencyKey: `${key}-${++orders}`,
+        ...extra,
+      });
+    return { ...mem, portfolioId, read, order };
+  }
+
+  const reasonOf = (res: { body: unknown }): string => (res.body as { reason: string }).reason;
+
+  it('vender de más o sin tener nada cita el nombre de la pantalla, en el servidor y en la vista previa', async () => {
+    const game = await startGame('avisos-venta');
+    const { assets, portfolio } = await game.read();
+    assert.equal(assets.length, Object.keys(CAMPAIGN_ASSET_LABELS).length);
+
+    for (const { ticker, label, currentPrice } of assets) {
+      const assertSellRejected = async (expected: string) => {
+        const res = await game.order('campaign_sell', { ticker, shares: ASKED });
+        assert.equal(res.status, 422);
+        assert.equal(sbx28_code(res), 'insufficient_shares');
+        assert.equal(reasonOf(res), expected);
+
+        const preview = quoteBrokerSell(
+          (await game.read()).state,
+          { brokerId: portfolio.brokerId, ticker, price: currentPrice, shares: ASKED },
+          { tickerLabel: scoring.getCampaignTickerLabel },
+        );
+        expectReject(preview, 'insufficient_shares');
+        if (!preview.ok) assert.equal(preview.reason, expected);
+      };
+
+      await assertSellRejected(`No tienes participaciones de ${label} para vender.`);
+      assert.equal((await game.order('campaign_buy', { ticker, shares: HELD })).status, 200);
+      await assertSellRejected(`Solo tienes 10 participaciones de ${label} y quieres vender 12,5.`);
+    }
+  });
+
+  it('el panel de la partida pide todos sus presupuestos con los nombres de la campaña', async () => {
+    const source = await fsPromises.readFile(
+      pathMod.resolve(testDir, '../../src/features/campana/components/CampanaPlayPanel.tsx'),
+      'utf8',
+    );
+    const calls = source.split(/= quoteBroker(?:Buy|Sell)\(/).slice(1);
+    assert.equal(calls.length, 3);
+    for (const call of calls) {
+      assert.match(call.slice(0, call.indexOf(');')), /tickerLabel: getCampaignTickerLabel/);
+    }
+  });
+
+  it('un instrumento desconocido se rechaza sin repetir el código recibido', async () => {
+    const game = await startGame('avisos-instrumento');
+    for (const extra of [{ ticker: 'CMP_OTRO' }, { assetClass: 'CMP_GOLD' }]) {
+      for (const action of ['campaign_buy', 'campaign_sell'] as const) {
+        const res = await game.order(action, { ...extra, shares: 1 });
+        assert.equal(res.status, 400);
+        assert.equal(sbx28_code(res), 'unknown_ticker');
+        assert.doesNotMatch(JSON.stringify(res.body), /CMP_/);
+      }
+    }
+  });
+
+  it('el aviso de un libro inconsistente tampoco enseña el código', async () => {
+    const game = await startGame('avisos-libro');
+    const row = game.operations[0];
+    const openArchived = async (ticker: string) => {
+      const broken = {
+        ...row,
+        id: `rota-${ticker}`,
+        idempotency_key: `rota-${ticker}`,
+        type: 'sell' as const,
+        ticker,
+        shares: 1,
+        price: 100,
+        amount: 100,
+      };
+      game.portfolios.get(game.portfolioId)!.status = 'archived';
+      game.operations.splice(1, Infinity, broken);
+      return sbx21_callApi(game.store, 'GET', 'tok-a', {
+        action: 'campaign_state',
+        portfolioId: game.portfolioId,
+      });
+    };
+
+    const known = await openArchived('CMP_GOLD');
+    assert.equal(known.status, 500);
+    assert.equal(sbx28_code(known), 'corrupted_ledger');
+    assert.match(reasonOf(known), /No tienes participaciones de Oro para vender\.$/);
+
+    const unknown = await openArchived('CMP_OTRO');
+    assert.equal(sbx28_code(unknown), 'corrupted_ledger');
+    assert.doesNotMatch(reasonOf(unknown), /CMP_/);
+  });
+
+  it('el sandbox y los retos en vivo siguen citando el ticker real', async () => {
+    const h = sbx28_createLiveHarness({
+      initialNowIso: '2026-03-02T10:00:00.000Z',
+      pricesByTicker: { VWCE: 100 },
+      dailyClosesByTicker: { VWCE: [{ date: '2026-03-02T00:00:00.000Z', price: 100 }] },
+    });
+    const sandbox = await sbx28_post(h.deps, 'tok-u1', {
+      action: 'create',
+      brokerId: 'myinvestor',
+      initialCapital: 10_000,
+      monthlyContribution: 0,
+      creationKey: 'avisos-sandbox',
+    });
+    const live = await sbx28_post(h.deps, 'tok-u1', {
+      action: 'live_start',
+      challengeId: 'live_1m',
+      creationKey: 'avisos-reto',
+    });
+
+    for (const [prefix, started] of [
+      ['', sandbox],
+      ['live_', live],
+    ] as const) {
+      const portfolioId = (started.body as { portfolio: { id: string } }).portfolio.id;
+      const order = (side: 'buy' | 'sell', shares: number, key: string) =>
+        sbx28_post(h.deps, 'tok-u1', {
+          action: `${prefix}${side}`,
+          portfolioId,
+          ticker: 'VWCE',
+          shares,
+          idempotencyKey: `avisos-${prefix}${key}`,
+        });
+
+      const empty = await order('sell', ASKED, 's1');
+      assert.equal(reasonOf(empty), 'No tienes participaciones de VWCE para vender.');
+      assert.equal((await order('buy', HELD, 'b1')).status, 200);
+      const tooMany = await order('sell', ASKED, 's2');
+      assert.equal(sbx28_code(tooMany), 'insufficient_shares');
+      assert.equal(reasonOf(tooMany), 'Solo tienes 10 participaciones de VWCE y quieres vender 12,5.');
+    }
+  });
+});

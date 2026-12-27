@@ -190,7 +190,11 @@ export function quoteBrokerBuy(
  * Prepara una orden manual de venta aplicando la comisión del bróker elegido.
  * Si `shares` se omite, calcula la venta de toda la posición abierta del ETF.
  */
-export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput): QuoteResult {
+export function quoteBrokerSell(
+  state: LedgerState,
+  input: BrokerSellQuoteInput,
+  options: ApplyOptions = {},
+): QuoteResult {
   try {
     getBrokerRule(input.brokerId);
   } catch (err) {
@@ -203,7 +207,7 @@ export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput)
     input.price <= 0 ||
     input.price > MAX_LEDGER_PRICE
   ) {
-    return quoteSell(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares });
+    return quoteSell(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares }, options);
   }
 
   const normalizedTicker = typeof input.ticker === 'string' ? input.ticker.trim() : '';
@@ -216,7 +220,7 @@ export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput)
     targetShares <= 0 ||
     targetShares > MAX_LEDGER_SHARES
   ) {
-    return quoteSell(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares });
+    return quoteSell(state, { ticker: input.ticker, price: input.price, fee: 0, shares: input.shares }, options);
   }
 
   const gross = orderAmount(targetShares, input.price);
@@ -224,7 +228,7 @@ export function quoteBrokerSell(state: LedgerState, input: BrokerSellQuoteInput)
     return rejectQuote('invalid_amount', 'El importe de la orden supera el límite máximo permitido.');
   }
   const fee = gross > 0 ? calculateOrderFee(input.brokerId, 'sell', gross) : 0;
-  return quoteSell(state, { ticker: input.ticker, price: input.price, fee, shares: input.shares });
+  return quoteSell(state, { ticker: input.ticker, price: input.price, fee, shares: input.shares }, options);
 }
 
 /** Orden manual tal como la pide el usuario, antes de que el servidor fije el precio. */

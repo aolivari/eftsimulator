@@ -36,6 +36,7 @@ import {
   roundShares,
   valuePositions,
 } from '../../src/engine/sandbox/ledger.js';
+import type { ApplyOptions } from '../../src/engine/sandbox/ledger.js';
 import { computePortfolioMetrics } from '../../src/engine/sandbox/metrics.js';
 import {
   isSameManualOrder,
@@ -50,6 +51,7 @@ import {
   buildCampaignProgress,
   getAssetClassFromCampaignTicker,
   getCampaignAssetTicker,
+  getCampaignTickerLabel,
   isCampaignLevelUnlocked,
   nextUnlockedCampaignLevel,
   scoreCampaignPortfolio,
@@ -368,8 +370,13 @@ function clampSimulatedMonth(
   return Math.max(1, Math.min(level.durationMonths, portfolio.simulatedMonth ?? 1));
 }
 
-function getLevelTickerSet(level: CampaignHistoryLevelDefinition): Set<string> {
-  return new Set(level.availableAssets.map((asset) => getCampaignAssetTicker(asset.assetClass)));
+/** Opciones del libro en un nivel: solo sus instrumentos anónimos, citados por su nombre en pantalla. */
+function getLevelLedgerOptions(level: CampaignHistoryLevelDefinition): ApplyOptions {
+  const tickers = new Set(level.availableAssets.map((asset) => getCampaignAssetTicker(asset.assetClass)));
+  return {
+    isKnownTicker: (ticker) => tickers.has(ticker),
+    tickerLabel: getCampaignTickerLabel,
+  };
 }
 
 function enrichCampaignState(state: LedgerState): LedgerState {
@@ -417,10 +424,9 @@ function planCampaignAdvanceOperations(params: {
   targetMonth: number;
 }): PlannedCampaignAdvance {
   const { portfolio, level, series, existingOperations, targetMonth } = params;
-  const allowedTickers = getLevelTickerSet(level);
-  const isKnownTicker = (ticker: string) => allowedTickers.has(ticker);
+  const ledgerOptions = getLevelLedgerOptions(level);
 
-  const baseDerived = deriveLedgerState(existingOperations, { isKnownTicker });
+  const baseDerived = deriveLedgerState(existingOperations, ledgerOptions);
   if (!baseDerived.ok) {
     throw new Error(`El libro de operaciones es inconsistente: ${baseDerived.reason}`);
   }
@@ -487,7 +493,7 @@ function planCampaignAdvanceOperations(params: {
   let newCustodyEmittedCents = 0;
 
   const applyTimelineOp = (op: LedgerOperation): void => {
-    const applied = applyOperation(runningState, op, { isKnownTicker });
+    const applied = applyOperation(runningState, op, ledgerOptions);
     if (!applied.ok) {
       throw new Error(`Fallo interno simulando ${op.idempotencyKey}: ${applied.reason}`);
     }
@@ -695,8 +701,6 @@ function buildFinishedCampaignResult(params: {
 }): CampaignFinishedResult {
   const { portfolio, level, series, operations, finishedAt } = params;
   const totalMonths = level.durationMonths;
-  const allowedTickers = getLevelTickerSet(level);
-  const isKnownTicker = (t: string) => allowedTickers.has(t);
 
   const timeline: PriceTimelineEntry[] = [];
   for (let m = 1; m <= totalMonths; m++) {
@@ -741,7 +745,7 @@ function buildFinishedCampaignResult(params: {
     maxDrawdownLimit: level.maxDrawdownLimit,
   });
 
-  const taxRes = estimateTaxes(operations, { isKnownTicker });
+  const taxRes = estimateTaxes(operations, getLevelLedgerOptions(level));
   if (!taxRes.ok) {
     throw new Error(`No se pudieron calcular los impuestos al cerrar el nivel: ${taxRes.reason}`);
   }
@@ -812,16 +816,15 @@ function buildCampaignSnapshot(params: {
       ? totalMonths
       : clampSimulatedMonth(portfolio, level);
 
-  const allowedTickers = getLevelTickerSet(level);
-  const isKnownTicker = (t: string) => allowedTickers.has(t);
+  const ledgerOptions = getLevelLedgerOptions(level);
 
-  const derived = deriveLedgerState(operations, { isKnownTicker });
+  const derived = deriveLedgerState(operations, ledgerOptions);
   if (!derived.ok) {
     return fail(500, 'corrupted_ledger', `El libro de operaciones es inconsistente: ${derived.reason}`);
   }
   const state = enrichCampaignState(derived.state);
 
-  const taxRes = estimateTaxes(operations, { isKnownTicker });
+  const taxRes = estimateTaxes(operations, ledgerOptions);
   if (!taxRes.ok) {
     return fail(500, 'corrupted_ledger', `No se pudieron estimar los impuestos: ${taxRes.reason}`);
   }
@@ -958,14 +961,14 @@ function resolveCampaignOrderInstrument(
   if (rawTicker) {
     const fromTicker = getAssetClassFromCampaignTicker(rawTicker);
     if (!fromTicker) {
-      return fail(400, 'unknown_ticker', `El instrumento ${rawTicker} no pertenece al catálogo anónimo del nivel.`);
+      return fail(400, 'unknown_ticker', 'El instrumento indicado no pertenece al catálogo anónimo del nivel.');
     }
     resolvedAssetClass = fromTicker;
   }
 
   if (rawAssetClass) {
     if (!Object.prototype.hasOwnProperty.call(CAMPAIGN_ASSET_TICKERS, rawAssetClass)) {
-      return fail(400, 'unknown_ticker', `La clase de activo ${rawAssetClass} no es válida.`);
+      return fail(400, 'unknown_ticker', 'La clase de activo indicada no es válida.');
     }
     if (resolvedAssetClass && resolvedAssetClass !== rawAssetClass) {
       return fail(400, 'unknown_ticker', 'El ticker de campaña y la clase de activo no coinciden.');
@@ -976,7 +979,7 @@ function resolveCampaignOrderInstrument(
   const assetClass = resolvedAssetClass!;
   const allowed = level.availableAssets.some((a) => a.assetClass === assetClass);
   if (!allowed) {
-    return fail(400, 'unknown_ticker', `La clase de activo ${assetClass} no está disponible en este nivel.`);
+    return fail(400, 'unknown_ticker', `${CAMPAIGN_ASSET_LABELS[assetClass]} no está disponible en este nivel.`);
   }
 
   return {
@@ -1389,9 +1392,8 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
       };
     }
 
-    const allowedTickers = getLevelTickerSet(levelDef);
-    const isKnownTicker = (t: string) => allowedTickers.has(t);
-    const derived = deriveLedgerState(existingOps, { isKnownTicker });
+    const ledgerOptions = getLevelLedgerOptions(levelDef);
+    const derived = deriveLedgerState(existingOps, ledgerOptions);
     if (!derived.ok) {
       return fail(500, 'corrupted_ledger', `El libro de operaciones es inconsistente: ${derived.reason}`);
     }
@@ -1408,14 +1410,18 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
               shares: validated.shares,
               budget: validated.budget,
             },
-            { isKnownTicker },
+            ledgerOptions,
           )
-        : quoteBrokerSell(derived.state, {
-            brokerId: record.portfolio.brokerId,
-            ticker,
-            price: serverPrice,
-            shares: validated.shares,
-          });
+        : quoteBrokerSell(
+            derived.state,
+            {
+              brokerId: record.portfolio.brokerId,
+              ticker,
+              price: serverPrice,
+              shares: validated.shares,
+            },
+            ledgerOptions,
+          );
 
     if (!orderQuote.ok) {
       return fail(statusForRejection(orderQuote.code), orderQuote.code, orderQuote.reason);
@@ -1435,7 +1441,7 @@ export async function handleCampaignRequest(ctx: CampaignRequestContext): Promis
       fee: orderQuote.quote.fee,
     };
 
-    const checkAppend = appendOperation(existingOps, candidateOp, { isKnownTicker });
+    const checkAppend = appendOperation(existingOps, candidateOp, ledgerOptions);
     if (!checkAppend.ok) {
       return fail(statusForRejection(checkAppend.code), checkAppend.code, checkAppend.reason);
     }
