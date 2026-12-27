@@ -10,6 +10,7 @@ import {
 } from '../../../types';
 import { accountScopeKey, createRequestGuard } from '../../../shared/utils';
 import { useAuth } from '../../cuentas';
+import { CAMPANA_SCREENS_ID, useCampanaScreen } from '../hooks/useCampanaScreen';
 import { CampanaServiceError, campanaService } from '../services/campanaService';
 import type {
   CampanaViewProps,
@@ -59,6 +60,7 @@ function CampanaAccountView({
   const auth = useAuth();
   const [tabMode, setTabMode] = useState<CampaignTabMode>(initialMode);
   const [screen, setScreen] = useState<CampaignViewScreen>('map');
+  useCampanaScreen(screen);
 
   const [levelsData, setLevelsData] = useState<CampaignLevelsResponseBody | null>(null);
   const [loadingLevels, setLoadingLevels] = useState(auth.user !== null);
@@ -322,6 +324,7 @@ function CampanaAccountView({
           </div>
 
           <Tabs.Root
+            id={CAMPANA_SCREENS_ID}
             value={tabMode}
             onValueChange={(next) => setTabMode(next as CampaignTabMode)}
           >
