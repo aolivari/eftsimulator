@@ -8,10 +8,9 @@ import {
   INITIAL_CAPITAL_LIMITS,
   MONTHLY_CONTRIBUTION_LIMITS,
 } from '../../src/features/sandbox/constants/createLimits.ts';
-import { parseOrderAmount } from '../../src/shared/utils/parseNumberInput.ts';
 import { accountScopeKey, createRequestGuard } from '../../src/shared/utils/accountScope.ts';
 import type { RequestGuard } from '../../src/shared/utils/accountScope.ts';
-import { clampNumberInput, parseNumberInput } from '../../src/shared/utils/parseNumberInput.ts';
+import { clampNumberInput, parseNumberInput, parseOrderAmount } from '../../src/shared/utils/parseNumberInput.ts';
 import type { ParseNumberInputOptions } from '../../src/shared/utils/parseNumberInput.ts';
 
 const readSource = (path: string): string =>
