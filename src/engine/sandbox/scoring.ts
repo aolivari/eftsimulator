@@ -86,6 +86,15 @@ export function getAssetClassFromCampaignTicker(ticker: string): AssetClass | un
     : undefined;
 }
 
+/**
+ * Nombre en pantalla de un ticker anónimo de campaña (`CMP_GOLD` -> `Oro`), para los avisos.
+ * Nunca devuelve el ticker recibido: es un código interno.
+ */
+export function getCampaignTickerLabel(ticker: string): string {
+  const assetClass = getAssetClassFromCampaignTicker(ticker);
+  return assetClass ? CAMPAIGN_ASSET_LABELS[assetClass] : 'Instrumento desconocido';
+}
+
 /** Comprueba si un ticker corresponde a uno de los instrumentos anónimos de campaña (`CMP_*`). */
 export function isCampaignAssetTicker(ticker: string): boolean {
   return getAssetClassFromCampaignTicker(ticker) !== undefined;

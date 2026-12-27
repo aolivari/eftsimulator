@@ -295,6 +295,15 @@ export interface ApplyOptions {
    * Si no se indica, se acepta cualquier ticker no vacío.
    */
   isKnownTicker?: (ticker: string) => boolean;
+  /**
+   * Nombre con el que los motivos de rechazo citan un ticker (p. ej. `getCampaignTickerLabel`: los de
+   * la máquina del tiempo son códigos internos). Si no se indica, se cita el propio ticker.
+   */
+  tickerLabel?: (ticker: string) => string;
+}
+
+function citeTicker(ticker: string, options: ApplyOptions): string {
+  return options.tickerLabel ? options.tickerLabel(ticker) : ticker;
 }
 
 // ─── Aplicación de operaciones ───────────────────────────────────────────────
@@ -319,7 +328,7 @@ function checkOrder(
   const ticker = checkTicker(op.ticker);
   if (!ticker.ok) return ticker;
   if (op.type === 'buy' && options.isKnownTicker && !options.isKnownTicker(ticker.value)) {
-    return reject('unknown_ticker', `${ticker.value} no está en el catálogo del simulador.`);
+    return reject('unknown_ticker', `${citeTicker(ticker.value, options)} no está en el catálogo del simulador.`);
   }
   const units = checkShares(op.shares);
   if (!units.ok) return units;
@@ -426,20 +435,24 @@ export function consumeFifo(lots: readonly FifoLot[], shares: Shares): FifoConsu
   return { remaining: remaining.map(lotToPublic), consumed: consumed.map(lotToPublic) };
 }
 
+/** Rechaza vender más participaciones de las que se tienen. `held` y `units` van en diezmilésimas. */
+function rejectOversell(ticker: string, held: number, units: number, options: ApplyOptions): Rejection {
+  const name = citeTicker(ticker, options);
+  return reject(
+    'insufficient_shares',
+    held <= 0
+      ? `No tienes participaciones de ${name} para vender.`
+      : `Solo tienes ${fmtShares(fromUnits(held))} participaciones de ${name} y quieres vender ${fmtShares(fromUnits(units))}.`,
+  );
+}
+
 function applySell(internal: InternalState, op: SellOperation, options: ApplyOptions): Rejection | null {
   const order = checkOrder(op, options);
   if (!order.ok) return order;
   const { ticker, units, amountCents, feeCents } = order.value;
 
   const held = heldUnits(internal, ticker);
-  if (units > held) {
-    return reject(
-      'insufficient_shares',
-      held === 0
-        ? `No tienes participaciones de ${ticker} para vender.`
-        : `Solo tienes ${fmtShares(fromUnits(held))} participaciones de ${ticker} y quieres vender ${fmtShares(fromUnits(units))}.`,
-    );
-  }
+  if (units > held) return rejectOversell(ticker, held, units, options);
   // La comisión se cobra del importe de la venta; si es mayor, del efectivo que haya.
   const cashAfter = internal.cashCents + amountCents - feeCents;
   if (cashAfter < 0) {
@@ -495,6 +508,7 @@ export function sharesHeldBefore(
 function applyDividend(
   internal: InternalState,
   op: DividendOperation,
+  options: ApplyOptions,
   previous: readonly LedgerOperation[],
 ): Rejection | null {
   const ticker = checkTicker(op.ticker);
@@ -515,7 +529,10 @@ function applyDividend(
   }
   // Un dividendo publicado tarde se añade al libro después de la venta: manda lo que se tenía en la fecha ex.
   if (heldUnits(internal, ticker.value) <= 0 && sharesHeldBefore(previous, ticker.value, op.exDate) <= 0) {
-    return reject('insufficient_shares', `No tienes participaciones de ${ticker.value}: no corresponde cobrar su dividendo.`);
+    return reject(
+      'insufficient_shares',
+      `No tienes participaciones de ${citeTicker(ticker.value, options)}: no corresponde cobrar su dividendo.`,
+    );
   }
   internal.cashCents += net.value;
   internal.dividendsNetCents += net.value;
@@ -546,7 +563,7 @@ function applyToInternal(
     case 'custody':
       return applyCashOut(internal, op.amount, 'La custodia', 'custody');
     case 'dividend':
-      return applyDividend(internal, op, previous);
+      return applyDividend(internal, op, options, previous);
     default: {
       const unknownType = (op as { type?: unknown }).type;
       return reject('invalid_amount', `Tipo de operación desconocido: ${String(unknownType)}.`);
@@ -659,7 +676,7 @@ export function quoteBuy(state: LedgerState, input: BuyQuoteInput, options: Appl
   const ticker = checkTicker(input.ticker);
   if (!ticker.ok) return ticker;
   if (options.isKnownTicker && !options.isKnownTicker(ticker.value)) {
-    return reject('unknown_ticker', `${ticker.value} no está en el catálogo del simulador.`);
+    return reject('unknown_ticker', `${citeTicker(ticker.value, options)} no está en el catálogo del simulador.`);
   }
   const price = checkPrice(input.price);
   if (!price.ok) return price;
@@ -726,7 +743,7 @@ export interface SellQuoteInput {
 }
 
 /** Prepara una venta: comprueba participaciones disponibles y efectivo para la comisión. */
-export function quoteSell(state: LedgerState, input: SellQuoteInput): QuoteResult {
+export function quoteSell(state: LedgerState, input: SellQuoteInput, options: ApplyOptions = {}): QuoteResult {
   const ticker = checkTicker(input.ticker);
   if (!ticker.ok) return ticker;
   const price = checkPrice(input.price);
@@ -739,20 +756,13 @@ export function quoteSell(state: LedgerState, input: SellQuoteInput): QuoteResul
   let units: number;
   if (input.shares === undefined) {
     units = heldU;
-    if (units <= 0) return reject('insufficient_shares', `No tienes participaciones de ${ticker.value} para vender.`);
+    if (units <= 0) return rejectOversell(ticker.value, heldU, units, options);
   } else {
     const checked = checkShares(input.shares);
     if (!checked.ok) return checked;
     units = checked.value;
   }
-  if (units > heldU) {
-    return reject(
-      'insufficient_shares',
-      heldU === 0
-        ? `No tienes participaciones de ${ticker.value} para vender.`
-        : `Solo tienes ${fmtShares(fromUnits(heldU))} participaciones de ${ticker.value} y quieres vender ${fmtShares(fromUnits(units))}.`,
-    );
-  }
+  if (units > heldU) return rejectOversell(ticker.value, heldU, units, options);
   const rawGross = roundEur((units / SHARES_SCALE) * price.value);
   if (!Number.isFinite(rawGross) || rawGross > MAX_LEDGER_EUR) {
     return reject('invalid_amount', 'El importe de la orden supera el límite máximo permitido.');

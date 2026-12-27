@@ -24,6 +24,7 @@ import {
 import { BROKER_CONFIGS } from '../../../data/brokers';
 import { roundEur } from '../../../engine/sandbox/ledger';
 import { quoteBrokerBuy, quoteBrokerSell } from '../../../engine/sandbox/orders';
+import { getCampaignTickerLabel } from '../../../engine/sandbox/scoring';
 import {
   Badge,
   Button,
@@ -331,7 +332,7 @@ export function CampanaPlayPanel({
           price: selectedAsset.currentPrice,
           ...(mode === 'budget' ? { budget: parsed } : { shares: parsed }),
         },
-        { isKnownTicker: (t) => allowedTickerSet.has(t) },
+        { isKnownTicker: (t) => allowedTickerSet.has(t), tickerLabel: getCampaignTickerLabel },
       );
 
       if (!quoteRes.ok) {
@@ -355,11 +356,15 @@ export function CampanaPlayPanel({
     }
 
     if (sellAll) {
-      const quoteRes = quoteBrokerSell(snapshot.state, {
-        brokerId: snapshot.portfolio.brokerId,
-        ticker: selectedAsset.ticker,
-        price: selectedAsset.currentPrice,
-      });
+      const quoteRes = quoteBrokerSell(
+        snapshot.state,
+        {
+          brokerId: snapshot.portfolio.brokerId,
+          ticker: selectedAsset.ticker,
+          price: selectedAsset.currentPrice,
+        },
+        { tickerLabel: getCampaignTickerLabel },
+      );
       if (!quoteRes.ok) {
         return { ok: false, reason: quoteRes.reason };
       }
@@ -382,12 +387,16 @@ export function CampanaPlayPanel({
       };
     }
 
-    const quoteRes = quoteBrokerSell(snapshot.state, {
-      brokerId: snapshot.portfolio.brokerId,
-      ticker: selectedAsset.ticker,
-      price: selectedAsset.currentPrice,
-      shares: parsed,
-    });
+    const quoteRes = quoteBrokerSell(
+      snapshot.state,
+      {
+        brokerId: snapshot.portfolio.brokerId,
+        ticker: selectedAsset.ticker,
+        price: selectedAsset.currentPrice,
+        shares: parsed,
+      },
+      { tickerLabel: getCampaignTickerLabel },
+    );
     if (!quoteRes.ok) {
       return { ok: false, reason: quoteRes.reason };
     }
