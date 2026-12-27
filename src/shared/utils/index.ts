@@ -40,6 +40,7 @@ export function formatDateShort(date: Date | string): string {
 export { accountScopeKey, createRequestGuard, type RequestGuard } from './accountScope';
 
 export {
+  clampNumberInput,
   parseNumberInput,
   type NumberInputIssue,
   type ParsedNumberInput,
