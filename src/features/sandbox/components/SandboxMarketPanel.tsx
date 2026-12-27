@@ -15,7 +15,7 @@ import {
   type SandboxOrderPreview,
   type SandboxOrderSide,
 } from '../../../shared/ui';
-import { NUMBER_LOCALE } from '../../../shared/utils';
+import { NUMBER_LOCALE, parseOrderAmount } from '../../../shared/utils';
 import type { AssetClass, DividendPolicy } from '../../../types';
 import { SANDBOX_HELP } from '../constants/helpTexts';
 import { SandboxServiceError, sandboxService } from '../services/sandboxService';
@@ -75,14 +75,6 @@ function normalizeSearchText(value: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
-}
-
-function parseDecimalInput(raw: string): number | null {
-  const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
-  if (!cleaned) return null;
-  if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
-  const parsed = Number(cleaned);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function generateOrderIdempotencyKey(): string {
@@ -216,8 +208,8 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
     if (side === 'buy') {
       const trimmed = rawAmount.trim();
       if (!trimmed) return null;
-      const parsed = parseDecimalInput(trimmed);
-      if (parsed === null || parsed <= 0) {
+      const parsed = parseOrderAmount(trimmed);
+      if (parsed === null) {
         return {
           ok: false,
           reason:
@@ -278,8 +270,8 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
 
     const trimmed = rawAmount.trim();
     if (!trimmed) return null;
-    const parsed = parseDecimalInput(trimmed);
-    if (parsed === null || parsed <= 0) {
+    const parsed = parseOrderAmount(trimmed);
+    if (parsed === null) {
       return {
         ok: false,
         reason: 'Introduce un número válido de participaciones mayor que 0.',
@@ -374,8 +366,8 @@ export function SandboxMarketPanel({ snapshot, onSnapshotChange }: SandboxPanelP
     if (submittingRef.current || !selectedEtf || !preview?.ok) return;
 
     const isSellAllOrder = side === 'sell' && sellAll;
-    const parsed = isSellAllOrder ? null : parseDecimalInput(rawAmount);
-    if (!isSellAllOrder && (parsed === null || parsed <= 0)) return;
+    const parsed = isSellAllOrder ? null : parseOrderAmount(rawAmount);
+    if (!isSellAllOrder && parsed === null) return;
 
     if (!idempotencyRef.current || idempotencyRef.current.signature !== draftSignature) {
       idempotencyRef.current = {

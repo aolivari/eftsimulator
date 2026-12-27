@@ -18,6 +18,20 @@ const PLAIN_NUMBER = /^-?\d+(?:[.,]\d+)?$/;
 const GROUPED_NUMBER = /^-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/;
 
 /**
+ * Lee la cantidad de una orden (euros o participaciones) mientras se teclea, con las reglas de
+ * `parseNumberInput`. `null` si no es un número mayor que 0.
+ *
+ * `1.250` son 1250 también en participaciones, aunque admitan 4 decimales. A quien quería 1,25 casi
+ * siempre le faltará efectivo o participaciones, y la orden se rechaza. Al revés, saldría mil veces
+ * más pequeña sin avisar, y el libro de operaciones no se puede corregir.
+ */
+export function parseOrderAmount(raw: string): number | null {
+  // Los espacios también separan miles: `1 000`.
+  const parsed = parseNumberInput(raw.replace(/\s+/g, ''));
+  return parsed.ok && parsed.value > 0 ? parsed.value : null;
+}
+
+/**
  * Lee un número escrito a mano en formato español sin corregirlo en silencio: lo que no es un
  * número o se sale del rango se rechaza con su motivo. Un campo vacío cuenta como 0.
  */
